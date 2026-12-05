@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install · Zynu-Claude</title>
+<meta name="description" content="Install Zynu-Claude on Linux, macOS, WSL or Windows, then update or remove it cleanly.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap nav">
+  <a class="brand" href="index.html"><img src="assets/mark.svg" alt="" width="26" height="26"><span>Zynu-Claude</span></a>
+  <nav aria-label="Primary">
+    <a href="index.html">Home</a><a href="features.html">Features</a><a href="skills.html">Skills</a>
+    <a href="guide.html">Docs</a><a href="commands.html">Commands</a>
+    <a href="install.html" aria-current="page">Install</a><a href="contact.html">Contact</a>
+  </nav>
+</div></header>
+
+<main id="main" class="wide">
+  <h1>Install</h1>
+  <p class="intro">Zynu-Claude needs <code>claude</code>, <code>bash</code>, <code>curl</code>, <code>base64</code> and Python 3.8 or newer. The installer checks each one and offers to install what is missing. Nothing is installed without you answering yes.</p>
+
+  <section class="section">
+    <h2>Before you start</h2>
+    <table class="table-full">
+      <thead><tr><th>Tool</th><th>If missing</th></tr></thead>
+      <tbody>
+        <tr><td><code>bash</code>, <code>curl</code>, <code>base64</code></td><td>Required. The installer reports and exits.</td></tr>
+        <tr><td>Python 3.8+</td><td>Required for the translation proxy. The installer names the platform's install command.</td></tr>
+        <tr><td>Claude Code</td><td>Offers Anthropic's own installer. No Node, no sudo.</td></tr>
+        <tr><td>Chromium (optional)</td><td>For Bladebro only. Obscura needs none.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section">
+    <h2>Linux, macOS, WSL</h2>
+    <div class="two">
+      <div class="panel">
+        <h3>Install</h3>
+        <pre><code>git clone https://github.com/izynu/Zynu-Claude zynu-claude
+cd zynu-claude
+./install.sh</code></pre>
+        <p>Open a new terminal, then run <code>zynu-claude</code>. The installer does not ask for a key; the first run does, once, and caches it.</p>
+      </div>
+      <div class="panel">
+        <h3>What it puts down</h3>
+        <dl class="kv">
+          <dt><code>~/.local/bin</code></dt><dd>the command, the proxy, the shims, browse</dd>
+          <dt><code>~/.claude/skills</code></dt><dd>the ten bundled skills</dd>
+          <dt><code>~/.local/share/zynu-claude</code></dt><dd>keys, logs, last pick</dd>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>Windows</h2>
+    <div class="two">
+      <div class="panel">
+        <h3>Install</h3>
+        <pre><code>git clone https://github.com/izynu/Zynu-Claude zynu-claude
+cd zynu-claude\windows
+win-install.bat</code></pre>
+        <p>Native PowerShell. No WSL and no Administrator rights.</p>
+      </div>
+      <div class="panel">
+        <h3>If the policy blocks a script</h3>
+        <p>Run the <code>.cmd</code> shim beside the <code>.ps1</code>. It passes the execution policy for that one invocation only, so your machine's policy is never changed.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>Update and remove</h2>
+    <div class="two">
+      <div class="panel">
+        <h3>Update</h3>
+        <pre><code>./update.sh --check
+./update.sh</code></pre>
+        <p>Fast-forwards only. The wrapper also checks in the background on each run, at most once an hour, and never blocks the session.</p>
+      </div>
+      <div class="panel">
+        <h3>Remove</h3>
+        <pre><code>./uninstall.sh
+./uninstall.sh --keep-keys</code></pre>
+        <p>Removes the command, proxy, shims, skills by name, state directory and the shell PATH block. A file you edited is reported and left unless you pass <code>--force</code>.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot"><div class="wrap">
+  <p>Zynu-Claude. Source at <a href="https://github.com/izynu/Zynu-Claude">github.com/izynu/Zynu-Claude</a>.</p>
+  <p class="small"><a href="privacy.html">Privacy</a> · <a href="terms.html">Terms</a> · <a href="contact.html">Contact</a></p>
+</div></footer>
+</body>
+</html>

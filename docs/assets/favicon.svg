@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Zynu-Claude">
+  <!-- The mark is the letter Z drawn as a single stroked path, open at the
+       corners so it reads as a glyph rather than a filled square. The dot is
+       the proxy: it sits where the diagonal ends, which is the one element of
+       this product a plain Z would not say. -->
+  <path d="M9.5 9.5h13L9.5 22.5h13" fill="none" stroke="#ff8fd8" stroke-width="2.6"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="24.5" cy="8" r="2.1" fill="#a2e8c8"/>
+</svg>

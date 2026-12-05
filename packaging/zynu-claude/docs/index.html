@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zynu-Claude</title>
+<meta name="description" content="A drop-in wrapper that points Claude Code at Numes, NVIDIA, Groq and other providers, through a per-provider proxy that absorbs rate limits.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap nav">
+    <a class="brand" href="index.html"><img src="assets/mark.svg" alt="" width="26" height="26"><span>Zynu-Claude</span></a>
+    <nav aria-label="Primary">
+      <a href="index.html" aria-current="page">Home</a>
+      <a href="features.html">Features</a>
+      <a href="skills.html">Skills</a>
+      <a href="guide.html">Docs</a>
+      <a href="commands.html">Commands</a>
+      <a href="install.html">Install</a>
+      <a href="contact.html">Contact</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- Hero: split, text left, live terminal right. -->
+  <section class="land-hero">
+    <div class="wrap land-hero-grid">
+      <div class="land-hero-copy">
+        <p class="eyebrow">A Claude Code wrapper</p>
+        <h1>Claude Code, pointed at any provider.</h1>
+        <p class="lede">
+          Same flags, same subcommands, same interface as <code>claude</code>.
+          It routes the session at nine providers through one proxy each, and
+          absorbs rate limits before they reach the session.
+        </p>
+        <div class="install-line">
+          <code>git clone https://github.com/izynu/Zynu-Claude &amp;&amp; cd Zynu-Claude &amp;&amp; ./install.sh</code>
+          <button class="copybtn" type="button" data-copy="git clone https://github.com/izynu/Zynu-Claude && cd Zynu-Claude && ./install.sh" aria-label="Copy install command">Copy</button>
+        </div>
+        <div class="actions">
+          <a class="button" href="install.html">Install</a>
+          <a class="quiet" href="features.html">How it works</a>
+        </div>
+        <p class="hero-note">Linux, macOS and Windows. No daemon. No global export.</p>
+      </div>
+
+      <figure class="terminal land-term" aria-label="Example terminal session">
+        <div class="bar"><span></span><span></span><span></span><em>zynu-claude</em></div>
+        <pre><code><span class="p">$</span> zynu-claude
+<span class="dim">  Zynu-Claude</span> · <span class="accent">Select a provider</span>
+<span class="dim">  proxy = translated to OpenAI · native = passed through</span>
+
+<span class="num">  1)</span> numes       Numes         <span class="dim">proxy</span>
+<span class="num">  2)</span> nvidia      NVIDIA        <span class="dim">proxy</span>
+<span class="num">  3)</span> groq        Groq          <span class="dim">proxy</span>
+<span class="num">  4)</span> logfare     Logfare       <span class="dim">native</span>
+
+<span class="dim">  select 1-4 [1]:</span> <span class="ink">2</span>
+
+<span class="dim">  Zynu-Claude</span> · <span class="accent">NVIDIA models</span>
+<span class="accent">  ›</span> <span class="ink">nvidia/nemotron-3.5-lightning-30b-a3b</span>
+<span class="dim">    Nemotron 3.5 Lightning    128k</span>
+
+<span class="good">[zynu-claude]</span> NVIDIA · Nemotron 3.5 Lightning · proxy ready</code></pre>
+      </figure>
+    </div>
+  </section>
+
+  <!-- Provider strip: the nine, as a quiet row. -->
+  <section class="strip" aria-label="Providers">
+    <div class="wrap">
+      <p class="strip-label">Routes to</p>
+      <ul class="strip-list">
+        <li>Numes</li><li>NVIDIA</li><li>Groq</li><li>Coarena</li><li>TokenHarbor</li>
+        <li>OpenRouter</li><li>Kenari</li><li>Crowllm</li><li>Logfare</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- What it does, and what it does not. A two-column honesty block. -->
+  <section class="wrap section land-diff">
+    <h2>A wrapper, not a fork</h2>
+    <p class="lead">It changes where the session goes and keeps it healthy on the way. It does not reimplement the agent.</p>
+    <div class="two">
+      <div class="panel">
+        <h3 class="ok">What it does</h3>
+        <ul class="check">
+          <li>Passes every flag and subcommand to <code>claude</code> unchanged.</li>
+          <li>Runs one proxy per provider, on loopback, for the session only.</li>
+          <li>Retries 429s and 5xx with <code>Retry-After</code> or backoff.</li>
+          <li>Puts the whole catalogue into <code>/model</code>, with the real context window.</li>
+          <li>Asks for each key once, and caches it mode 600.</li>
+        </ul>
+      </div>
+      <div class="panel">
+        <h3 class="no">What it does not</h3>
+        <ul class="cross">
+          <li>No daemon, and no global export to your shell.</li>
+          <li>No rewrite of your shell profile beyond one PATH entry.</li>
+          <li>No change to a plain <code>claude</code> in another terminal.</li>
+          <li>No telemetry, and no key sent anywhere but your provider.</li>
+          <li>No reimplementation of Claude Code itself.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- The flow, as a three-step line. -->
+  <section class="wrap section land-flow">
+    <h2>What happens on a run</h2>
+    <p class="lead">Three steps, then you are in a normal Claude Code session.</p>
+    <ol class="steps">
+      <li>
+        <span class="n">1</span>
+        <h3>Pick and probe</h3>
+        <p>Choose a provider, or pin one with a shim. The wrapper validates the key against that provider, not against a guess.</p>
+      </li>
+      <li>
+        <span class="n">2</span>
+        <h3>Start the proxy</h3>
+        <p>One proxy starts on a free loopback port. It translates for an OpenAI provider, or passes through for a native one.</p>
+      </li>
+      <li>
+        <span class="n">3</span>
+        <h3>Hand off, then stop</h3>
+        <p><code>claude</code> runs with the provider scoped to its own process. When it exits, the proxy stops and the port is released.</p>
+      </li>
+    </ol>
+  </section>
+
+  <!-- Two engines, side by side with a routing rule. -->
+  <section class="wrap section">
+    <h2>Two browser engines</h2>
+    <p class="lead"><code>zynu-browse</code> picks the cheaper engine that still works.</p>
+    <div class="two">
+      <div class="panel">
+        <h3>Obscura <span class="tag">fast reads</span></h3>
+        <p>A Rust engine that runs JavaScript in V8 with no Chromium process.</p>
+        <pre><code>zynu-browse read https://example.com
+zynu-browse scrape https://a.example ...</code></pre>
+      </div>
+      <div class="panel">
+        <h3>Bladebro <span class="tag">real browser</span></h3>
+        <p>Drives a real Chromium for clicks, forms and signed-in sessions.</p>
+        <pre><code>zynu-browse interact https://example.com
+zynu-browse act e5 click</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- Closing call to action. -->
+  <section class="land-cta">
+    <div class="wrap">
+      <h2>Install, and run it once.</h2>
+      <p>One command, then run <code>zynu-claude</code>. It asks for a provider key the first time and caches it.</p>
+      <div class="actions">
+        <a class="button" href="install.html">Install</a>
+        <a class="quiet" href="guide.html">Read the docs</a>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <p>Zynu-Claude. Source at <a href="https://github.com/izynu/Zynu-Claude">github.com/izynu/Zynu-Claude</a>.</p>
+    <p class="small"><a href="privacy.html">Privacy</a> · <a href="terms.html">Terms</a> · <a href="contact.html">Contact</a></p>
+  </div>
+</footer>
+
+<script>
+  // Copy the install line. Silent if the clipboard is unavailable.
+  document.querySelectorAll('.copybtn').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var t = b.getAttribute('data-copy') || '';
+      if (!navigator.clipboard) return;
+      navigator.clipboard.writeText(t).then(function () {
+        var old = b.textContent; b.textContent = 'Copied';
+        setTimeout(function () { b.textContent = old; }, 1400);
+      }).catch(function () {});
+    });
+  });
+</script>
+</body>
+</html>

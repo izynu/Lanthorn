@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Recording stub that stands in for the real `claude` binary in tests.
+# Prints argc, every argv element, and the ANTHROPIC_* environment it received,
+# so the wrapper's argument pass-through and env exports can both be asserted.
+
+printf 'ARGC=%d\n' "$#"
+i=0
+for a in "$@"; do
+  i=$((i + 1))
+  printf '  [%d]=<%s>\n' "$i" "$a"
+done
+printf 'BASE_URL=%s\n' "${ANTHROPIC_BASE_URL:-}"
+printf 'MODEL=%s\n' "${ANTHROPIC_MODEL:-}"
+printf 'TOKEN_SET=%s\n' "${ANTHROPIC_AUTH_TOKEN:+yes}"
+printf 'APIKEY=<%s>\n' "${ANTHROPIC_API_KEY:-}"
+printf 'UNRELATED=%s\n' "${ZYNU_TEST_UNRELATED:-}"
+printf 'TIERS=%s|%s|%s|%s\n' \
+  "${ANTHROPIC_SMALL_FAST_MODEL:-}" "${ANTHROPIC_DEFAULT_HAIKU_MODEL:-}" \
+  "${ANTHROPIC_DEFAULT_SONNET_MODEL:-}" "${ANTHROPIC_DEFAULT_OPUS_MODEL:-}"
+printf 'WINDOW=%s\n' "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}"

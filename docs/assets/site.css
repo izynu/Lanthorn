@@ -1,0 +1,466 @@
+/* Zynu-Claude site: liquid glass over the shell's own palette.
+ *
+ * Colour comes from the product, not from a mood board: the deep plum is the
+ * terminal background, the rose is the accent Claude Code uses in dark-ansi,
+ * the mint is the success colour. No purple gradient, no pill button.
+ *
+ * Glass is an effect, not a translucent rectangle: a blurred saturating
+ * backdrop, a hairline caught on the top edge, a soft inner shadow for
+ * thickness. It degrades to a flat panel where backdrop-filter is missing or
+ * transparency is switched off.
+ */
+
+:root {
+  --plum-900: #0f0b16;
+  --plum-800: #171126;
+  --plum-700: #1f1833;
+  --plum-600: #2a2144;
+  --plum-500: #3a2f5c;
+  --rose: #ff8fd8;
+  --violet: #c9a7ff;
+  --violet-deep: #8f6fd6;
+  --rose-deep: #e0579f;
+  --mint: #8fe3b8;
+  --ink: #f6e6f4;
+  --ink-dim: #b9a8bd;
+  --ink-faint: #8d7c93;
+  --line: rgba(246, 230, 244, 0.10);
+  --line-strong: rgba(246, 230, 244, 0.18);
+
+  --glass: rgba(58, 47, 92, 0.36);
+  --glass-edge: rgba(201, 167, 255, 0.18);
+
+  --radius: 14px;
+  --radius-sm: 9px;
+  --measure: 68ch;
+  --pad: clamp(1.15rem, 3vw, 2.2rem);
+
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Inter, Roboto, "Helvetica Neue", sans-serif;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: var(--sans);
+  font-size: 16.5px;
+  line-height: 1.65;
+  color: var(--ink);
+  background: var(--plum-900);
+  /* Two wide lights behind everything: the glass needs something to refract,
+     and a flat backdrop makes the panels read as grey boxes. */
+  background-image:
+    radial-gradient(1100px 620px at 12% -8%, rgba(201, 167, 255, 0.15), transparent 62%),
+    radial-gradient(900px 560px at 92% 4%, rgba(255, 143, 216, 0.08), transparent 60%),
+    radial-gradient(760px 520px at 50% 108%, rgba(143, 111, 214, 0.10), transparent 66%);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+}
+
+a { color: var(--violet); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+a:hover { color: var(--ink); }
+a:focus-visible,
+button:focus-visible { outline: 2px solid var(--violet); outline-offset: 3px; }
+
+.skip { position: absolute; left: -9999px; }
+.skip:focus {
+  left: 1rem; top: 1rem; z-index: 100;
+  padding: 0.6rem 1rem;
+  background: var(--plum-700);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+}
+
+/* ---------- the glass surface ------------------------------------------- */
+
+.glass {
+  position: relative;
+  background: var(--glass);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  backdrop-filter: blur(22px) saturate(160%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.22),
+    0 18px 44px -22px rgba(0, 0, 0, 0.75);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass { background: rgba(36, 27, 47, 0.94); }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass { background: var(--plum-700); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+
+/* ---------- layout ------------------------------------------------------ */
+
+.wrap { width: min(1120px, 100% - 2 * var(--pad)); margin-inline: auto; }
+
+header.site {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  border-bottom: 1px solid var(--line);
+  background: rgba(18, 13, 24, 0.72);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+}
+
+header.site .wrap {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  min-height: 62px;
+  flex-wrap: wrap;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 1.02rem;
+}
+/* The mark is a stroked glyph, not a filled tile: a gradient square next to a
+   wordmark reads as a placeholder. `currentColor` lets it follow the brand
+   link's colour, so it dims with the nav on hover instead of staying lit. */
+.brand .mark {
+  width: 20px; height: 20px;
+  flex: none;
+  color: var(--violet);
+  display: block;
+}
+
+nav.site { display: flex; gap: 1.1rem; margin-left: auto; align-items: center; flex-wrap: wrap; }
+nav.site a { color: var(--ink-dim); text-decoration: none; font-size: 0.94rem; }
+nav.site a:hover { color: var(--ink); }
+nav.site a[aria-current="page"] { color: var(--ink); }
+
+main { padding: clamp(2.4rem, 6vw, 4.4rem) 0 4rem; }
+
+/* ---------- type -------------------------------------------------------- */
+
+h1, h2, h3 { line-height: 1.15; letter-spacing: -0.022em; text-wrap: balance; margin: 0 0 0.6em; }
+h1 { font-size: clamp(2.05rem, 4.6vw, 3.15rem); font-weight: 680; }
+h2 { font-size: clamp(1.4rem, 2.5vw, 1.85rem); font-weight: 640; margin-top: 2.4em; }
+h3 { font-size: 1.1rem; font-weight: 620; margin-top: 1.8em; }
+
+.lede { font-size: 1.115rem; color: var(--ink-dim); max-width: var(--measure); }
+p, ul, ol { max-width: var(--measure); }
+.prose p { margin: 0 0 1.05em; }
+.prose li { margin-bottom: 0.45em; }
+
+code, kbd, pre { font-family: var(--mono); font-size: 0.895em; }
+:not(pre) > code {
+  background: rgba(246, 230, 244, 0.075);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 0.1em 0.36em;
+  color: var(--ink);
+}
+
+pre {
+  margin: 0;
+  padding: 1rem 1.1rem;
+  overflow-x: auto;
+  background: rgba(12, 8, 16, 0.72);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  line-height: 1.6;
+  tab-size: 2;
+}
+pre code { background: none; border: 0; padding: 0; color: var(--ink); }
+
+.muted { color: var(--ink-dim); }
+.small { font-size: 0.9rem; }
+
+/* ---------- buttons: rectangles, not pills ------------------------------ */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.62rem 1.05rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: rgba(59, 43, 77, 0.55);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 560;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.btn:hover { background: rgba(59, 43, 77, 0.85); border-color: rgba(246, 230, 244, 0.3); color: var(--ink); }
+/* The primary action is the only element on the page with a halo, because
+   there is exactly one thing to do first. It is a static shadow, not a pulse:
+   a button that throbs reads as an advertisement and competes with the text. */
+.btn-primary {
+  background: linear-gradient(180deg, var(--violet) 0%, var(--violet-deep) 100%);
+  border-color: #a184e6;
+  color: #0f0b16;
+  font-weight: 640;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 0 0 1px rgba(201, 167, 255, 0.22),
+    0 8px 26px -10px rgba(143, 111, 214, 0.85);
+}
+.btn-primary:hover {
+  background: linear-gradient(180deg, #d9beff 0%, var(--violet) 100%);
+  color: #0f0b16;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 0 0 1px rgba(201, 167, 255, 0.35),
+    0 10px 30px -8px rgba(143, 111, 214, 0.95);
+}
+.btn-row { display: flex; gap: 0.7rem; flex-wrap: wrap; margin: 1.6rem 0 0; }
+
+/* ---------- hero -------------------------------------------------------- */
+
+.hero { padding-block: clamp(1rem, 3vw, 2.2rem) 0; }
+.hero .glass { padding: clamp(1.6rem, 4vw, 2.9rem); }
+.hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: clamp(1.6rem, 4vw, 3rem);
+  align-items: center;
+}
+@media (max-width: 840px) { .hero-grid { grid-template-columns: 1fr; } }
+
+.term {
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: rgba(12, 8, 16, 0.82);
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  line-height: 1.62;
+}
+.term-bar {
+  display: flex; align-items: center; gap: 0.45rem;
+  padding: 0.5rem 0.7rem;
+  border-bottom: 1px solid var(--line);
+  background: rgba(59, 43, 77, 0.4);
+}
+.term-bar i { width: 9px; height: 9px; border-radius: 50%; background: var(--plum-500); flex: none; }
+.term-bar span { margin-left: 0.5rem; color: var(--ink-faint); font-size: 0.78rem; }
+.term pre { border: 0; border-radius: 0; background: none; padding: 0.85rem 0.9rem; }
+
+.cmd { color: var(--mint); }
+.ps1 { color: var(--rose); }
+.cmt { color: var(--ink-faint); }
+
+/* ---------- content blocks ---------------------------------------------- */
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(255px, 1fr));
+  gap: 1rem;
+  margin: 1.5rem 0 0;
+}
+.card { padding: 1.25rem 1.35rem; }
+.card h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+.card p { margin: 0; color: var(--ink-dim); font-size: 0.94rem; max-width: none; }
+
+.spec {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.55rem 1.4rem;
+  margin: 1.2rem 0 0;
+  font-size: 0.95rem;
+}
+.spec dt { color: var(--ink-faint); }
+.spec dd { margin: 0; color: var(--ink); }
+
+.steps { counter-reset: step; list-style: none; padding: 0; margin: 1.4rem 0 0; }
+.steps > li {
+  counter-increment: step;
+  position: relative;
+  padding-left: 2.6rem;
+  margin-bottom: 1.5rem;
+  max-width: var(--measure);
+}
+.steps > li::before {
+  content: counter(step);
+  position: absolute; left: 0; top: 0.1rem;
+  width: 1.65rem; height: 1.65rem;
+  display: grid; place-items: center;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: rgba(59, 43, 77, 0.6);
+  font-family: var(--mono); font-size: 0.82rem;
+  color: var(--violet);
+}
+.steps h3 { margin: 0 0 0.45rem; }
+.steps pre { margin-top: 0.6rem; }
+
+.tabs { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 1.4rem 0 0; }
+.tab {
+  padding: 0.42rem 0.85rem;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-dim);
+  font: inherit; font-size: 0.9rem;
+  cursor: pointer;
+}
+.tab[aria-selected="true"] {
+  background: rgba(59, 43, 77, 0.75);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+.tabpanel { padding-top: 1rem; }
+.tabpanel[hidden] { display: none; }
+
+table { width: 100%; border-collapse: collapse; margin: 1.2rem 0 0; font-size: 0.94rem; }
+th, td { text-align: left; padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--ink-faint); font-weight: 560; font-size: 0.88rem; }
+td code { white-space: nowrap; }
+
+.callout {
+  padding: 0.95rem 1.15rem;
+  border-left: 2px solid var(--violet);
+  background: rgba(255, 143, 216, 0.07);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  margin: 1.4rem 0;
+  font-size: 0.95rem;
+  max-width: var(--measure);
+}
+.callout p:last-child { margin-bottom: 0; }
+
+footer.site {
+  border-top: 1px solid var(--line);
+  padding: 2.2rem 0 2.8rem;
+  color: var(--ink-faint);
+  font-size: 0.9rem;
+}
+footer.site .wrap { display: flex; gap: 1.2rem; flex-wrap: wrap; align-items: baseline; }
+footer.site nav { display: flex; gap: 1.1rem; flex-wrap: wrap; margin-left: auto; }
+footer.site a { color: var(--ink-dim); text-decoration: none; }
+footer.site a:hover { color: var(--ink); }
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* ---------- diagram ------------------------------------------------------ */
+
+figure.diagram {
+  margin: 1.6rem 0 0;
+  padding: 1rem 1.1rem 0.85rem;
+}
+figure.diagram img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+figure.diagram figcaption {
+  margin-top: 0.7rem;
+  max-width: 62ch;
+}
+
+/* ---------- command blocks ----------------------------------------------- */
+/*
+ * A command is not prose. It gets a frame, a label naming the shell, and room
+ * to breathe, so the eye can tell "press this" from "read this". The label is
+ * generated from data-shell, so no copy has to be duplicated in the markup.
+ */
+pre[data-shell] {
+  position: relative;
+  padding-top: 2.35rem;
+  border-color: rgba(246, 230, 244, 0.14);
+  background: rgba(9, 6, 12, 0.86);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+pre[data-shell]::before {
+  content: attr(data-shell);
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: 0.42rem 1.1rem;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  border-bottom: 1px solid rgba(246, 230, 244, 0.09);
+  background: rgba(59, 43, 77, 0.28);
+}
+/* A selector strip down the left edge: the same three dots as the hero
+   terminal, reduced to a hairline, so the two read as the same object. */
+pre[data-shell]::after {
+  content: "";
+  position: absolute;
+  top: 2.35rem;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: linear-gradient(180deg, var(--rose) 0%, rgba(255, 143, 216, 0) 85%);
+  opacity: 0.55;
+}
+
+/* Inline command: a key on a dark plate, not a tinted quote. */
+kbd, code.cmd-inline {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  padding: 0.1em 0.42em;
+  border-radius: 5px;
+  border: 1px solid rgba(246, 230, 244, 0.16);
+  border-bottom-width: 2px;
+  background: rgba(9, 6, 12, 0.72);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+/* ---------- two-programme comparison ------------------------------------- */
+
+.programs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 1rem;
+  margin: 1.6rem 0 0;
+}
+.program { padding: 1.35rem 1.45rem; }
+.program h3 {
+  margin: 0 0 0.15rem;
+  font-family: var(--mono);
+  font-size: 1.05rem;
+  color: var(--violet);
+}
+.program .kicker {
+  display: block;
+  margin-bottom: 0.7rem;
+  font-size: 0.82rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+.program p { margin: 0 0 0.75rem; font-size: 0.94rem; color: var(--ink-dim); max-width: none; }
+.program p:last-child { margin-bottom: 0; }
+.program ul { margin: 0.3rem 0 0; padding-left: 1.15rem; }
+.program li { margin-bottom: 0.35rem; font-size: 0.92rem; color: var(--ink-dim); }
+
+/* A plain rule between sections, so long pages have visible joints without
+   a heading doing the work twice. */
+.rule {
+  height: 1px;
+  margin: 3rem 0;
+  background: var(--line);
+  border: 0;
+}

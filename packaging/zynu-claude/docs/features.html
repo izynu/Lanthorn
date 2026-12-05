@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Features · Zynu-Claude</title>
+<meta name="description" content="How Zynu-Claude routes providers, translates or passes through, absorbs rate limits, and keeps each key and model choice in one place.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap nav">
+  <a class="brand" href="index.html"><img src="assets/mark.svg" alt="" width="26" height="26"><span>Zynu-Claude</span></a>
+  <nav aria-label="Primary">
+    <a href="index.html">Home</a><a href="features.html" aria-current="page">Features</a><a href="skills.html">Skills</a>
+    <a href="guide.html">Docs</a><a href="commands.html">Commands</a>
+    <a href="install.html">Install</a><a href="contact.html">Contact</a>
+  </nav>
+</div></header>
+
+<main id="main" class="wide">
+  <h1>Features</h1>
+  <p class="intro">Zynu-Claude is a thin wrapper around <code>claude</code>. It does not reimplement the agent. It changes where the session goes, and keeps the session healthy on the way there. Everything below is behaviour you can see in the code, not a promise.</p>
+
+  <div class="facts">
+    <div class="fact"><b>9</b><span>providers routed</span></div>
+    <div class="fact"><b>1</b><span>proxy per provider</span></div>
+    <div class="fact"><b>10</b><span>bundled skills</span></div>
+    <div class="fact"><b>2</b><span>browser engines</span></div>
+  </div>
+
+  <section class="section">
+    <h2>Routing that keeps every flag</h2>
+    <p class="lead">Arguments pass through untouched. Anything <code>claude</code> accepts, <code>zynu-claude</code> accepts, including flags with spaces, a bare <code>--</code>, and your own <code>--settings</code>.</p>
+    <div class="two">
+      <div class="panel">
+        <h3>What passes through</h3>
+        <p>Every flag and subcommand. The wrapper adds at most one argument, <code>--settings</code>, and only when you have not passed your own.</p>
+        <pre><code>zynu-claude -p "explain this function"
+zynu-claude mcp add demo -- npx -y some-mcp
+zynu-groq -p "summarise this diff"
+zynu-claude --dangerously-skip-permissions</code></pre>
+      </div>
+      <div class="panel">
+        <h3>What it sets, for its own process only</h3>
+        <p>Before it launches <code>claude</code>, the wrapper sets the base URL, the key, the model and the tier aliases in that one process. Nothing is exported to your shell.</p>
+        <dl class="kv">
+          <dt>ANTHROPIC_BASE_URL</dt><dd>the session proxy on loopback</dd>
+          <dt>ANTHROPIC_AUTH_TOKEN</dt><dd>your provider key</dd>
+          <dt>ANTHROPIC_MODEL</dt><dd>the model you picked</dd>
+          <dt>Tier aliases</dt><dd>haiku, sonnet, opus all point at it</dd>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>One proxy per provider</h2>
+    <p class="lead">Claude Code speaks Anthropic Messages. Some providers speak Chat Completions and nothing else, so a request sent straight at them returns 404. For those, the wrapper runs a small local proxy for the life of the session. Native providers run behind a pass-through that only absorbs rate limits.</p>
+    <table class="table-full">
+      <thead><tr><th>Provider</th><th>Kind</th><th>What the proxy does</th></tr></thead>
+      <tbody>
+        <tr><td>Numes</td><td>OpenAI</td><td>Translates messages, tools and streaming SSE</td></tr>
+        <tr><td>NVIDIA</td><td>OpenAI</td><td>Translates, drops unsupported fields, waits out cold starts</td></tr>
+        <tr><td>Groq</td><td>OpenAI</td><td>Translates, drops strict-rejected fields, caps output at 32k</td></tr>
+        <tr><td>Logfare</td><td>Native</td><td>Passes the request through, absorbs 429s</td></tr>
+        <tr><td>Coarena, TokenHarbor, OpenRouter, Kenari, Crowllm</td><td>Native</td><td>Passes through, absorbs 429s</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section">
+    <h2>Rate limits absorbed, not surfaced</h2>
+    <p class="lead">A 429 or a 5xx is retried with the provider's own <code>Retry-After</code> when it sends one, and with exponential backoff and jitter when it does not. Key validation is the exception: it fails fast, so a bad key is reported at once instead of after a long wait.</p>
+    <div class="three">
+      <div class="panel"><h3>Named wait</h3><p>When the provider sends <code>Retry-After</code>, the proxy waits exactly that long, capped.</p></div>
+      <div class="panel"><h3>Backoff with jitter</h3><p>With no hint, it backs off exponentially and adds jitter, so parallel sessions do not retry in lockstep.</p></div>
+      <div class="panel"><h3>Fast-fail probe</h3><p>Key validation uses one retry, not the session budget, so a wrong key is reported immediately.</p></div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>The model picker reaches <code>/model</code></h2>
+    <p class="lead">Claude Code's own <code>/model</code> list knows nothing about a provider's ids. The wrapper writes a per-session <code>modelPicker</code> file and passes it with <code>--settings</code>, so <code>/model</code> lists every model in the catalogue under its real name.</p>
+    <div class="two">
+      <div class="panel">
+        <h3>Context window, fixed twice</h3>
+        <p>A row sets <code>behavesAs</code> so Claude Code does not warn and does not guess capability. The real window is passed to auto-compact, so a long session compacts instead of failing on length.</p>
+      </div>
+      <div class="panel">
+        <h3>Your settings always win</h3>
+        <p>If you pass your own <code>--settings</code>, the wrapper steps aside and says so. It never merges into a file it did not write.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>One key per provider, asked once</h2>
+    <div class="two">
+      <div class="panel">
+        <h3>Where it lives</h3>
+        <dl class="kv">
+          <dt>Path</dt><dd><code>~/.local/share/zynu-claude/&lt;provider&gt;.key</code></dd>
+          <dt>Mode</dt><dd>600, private to your account</dd>
+          <dt>From environment</dt><dd>never written to disk</dd>
+        </dl>
+      </div>
+      <div class="panel">
+        <h3>What it refuses</h3>
+        <p>A key of the wrong shape for the route is named and refused, not sent upstream and reported as a broken key. A <code>coa_</code> key or a Logfare app id gets its own message.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>Two browser engines</h2>
+    <p class="lead">Web work runs through <code>zynu-browse</code>, which picks between two engines, so a task uses the cheaper one that still works.</p>
+    <div class="two">
+      <div class="panel">
+        <h3>Obscura</h3>
+        <p>A Rust engine that runs JavaScript in V8 with no Chromium process. It is the fast, low-cost choice for reading many pages or extracting static content.</p>
+        <pre><code>zynu-browse read https://example.com
+zynu-browse scrape https://a.example ...</code></pre>
+      </div>
+      <div class="panel">
+        <h3>Bladebro</h3>
+        <p>Drives a real Chromium over the DevTools protocol. It holds a live page model with stable element references, so it can click, fill and keep a signed-in session.</p>
+        <pre><code>zynu-browse interact https://example.com
+zynu-browse act e5 click</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>Bundled skills</h2>
+    <p class="lead">Ten skills across ten categories ship with the package and install by default into Claude Code's skills directory. They are written as one set: each names the others, so a task that spans phases uses all of them.</p>
+    <div class="panel">
+      <p style="margin:0">Reconnaissance, web testing, network, host hardening, binary analysis, payloads, containers, practice labs, web browsing, and a full audit workflow. <a href="skills.html">See the skills</a>.</p>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>Self-contained</h2>
+    <p class="lead">No daemon, no global export, no config directory outside the package. The proxy is a child of the wrapper, listens on loopback only, and stops when <code>claude</code> exits. A plain <code>claude</code> in another terminal is untouched.</p>
+  </section>
+</main>
+
+<footer class="foot"><div class="wrap">
+  <p>Zynu-Claude. Source at <a href="https://github.com/izynu/Zynu-Claude">github.com/izynu/Zynu-Claude</a>.</p>
+  <p class="small"><a href="privacy.html">Privacy</a> · <a href="terms.html">Terms</a> · <a href="contact.html">Contact</a></p>
+</div></footer>
+</body>
+</html>

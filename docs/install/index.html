@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install Lanthorn</title>
+<meta name="description" content="Install Lanthorn and zynu-claude on Linux or macOS, choose a route, update, and uninstall.">
+<link rel="canonical" href="https://izynu.github.io/Lanthorn/install/">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<meta name="theme-color" content="#241b2f">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M9.5 9.5h13L9.5 22.5h13" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24.5" cy="8" r="2.1" fill="#a2e8c8"/></svg>
+      Lanthorn
+    </a>
+    <nav class="site" aria-label="Main">
+      <a href="../">Overview</a>
+      <a href="../install/" aria-current="page">Install</a>
+      <a href="../usage/">Usage</a>
+      <a href="https://github.com/izynu/Lanthorn">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <div class="wrap prose">
+
+    <h1>Install</h1>
+    <p class="lede">One command installs both programs. The installer clones the repository, builds a virtual environment, writes the launcher, and checks that the system has what it needs.</p>
+
+    <div class="callout">
+      <p><strong>Python 3.11 or later is required.</strong> The installer looks for it and says plainly if it cannot find one. It will not silently substitute an older interpreter.</p>
+    </div>
+
+    <h2>Linux and macOS</h2>
+
+    <ol class="steps">
+      <li>
+        <h3>Run the installer</h3>
+        <p>It clones the repository to a directory it owns and sets everything up from there.</p>
+        <pre data-shell="shell"><code>curl -fsSL https://raw.githubusercontent.com/izynu/Lanthorn/main/install.sh | bash</code></pre>
+        <p>If you would rather read it first, which is the better habit for a script you pipe into a shell:</p>
+        <pre data-shell="shell"><code>git clone https://github.com/izynu/Lanthorn.git
+cd Lanthorn
+./install.sh</code></pre>
+      </li>
+      <li>
+        <h3>Restart your shell</h3>
+        <p>The installer adds its bin directory to your PATH, saving a backup of your shell configuration first.</p>
+        <pre data-shell="shell"><code>exec "$SHELL" -l</code></pre>
+      </li>
+      <li>
+        <h3>Launch, and pick a program</h3>
+        <p>The launcher asks which of the two you want, then which provider to talk to.</p>
+        <pre data-shell="zsh"><code>lanthorn</code></pre>
+      </li>
+    </ol>
+
+    <h2>The two programs</h2>
+
+    <div class="programs">
+      <div class="glass program">
+        <h3>lanthorn</h3>
+        <span class="kicker">first menu row</span>
+        <p>The agent in this repository. Needs Python 3.11 and nothing else to start. You choose its upstream from the provider list at launch, or inside the session.</p>
+      </div>
+      <div class="glass program">
+        <h3>zynu-claude</h3>
+        <span class="kicker">second menu row</span>
+        <p>Claude Code on Numes. Needs the <code>claude</code> command already installed and on your PATH, because it runs it. Check with <code>claude --version</code>.</p>
+      </div>
+    </div>
+
+    <h2>Installer flags</h2>
+    <table>
+      <thead><tr><th>Flag</th><th>Effect</th></tr></thead>
+      <tbody>
+        <tr><td><code>--check</code></td><td>Check the environment and report problems, install nothing</td></tr>
+        <tr><td><code>--no-venv</code></td><td>Skip building the virtual environment</td></tr>
+        <tr><td><code>--theme</code></td><td>Also apply the Zynu palette to a supported terminal</td></tr>
+        <tr><td><code>--help</code></td><td>Show the installer's own usage</td></tr>
+      </tbody>
+    </table>
+    <p class="small muted">Run <code>./install.sh --help</code> for the list as the current version prints it. The installer is the authority, not this page.</p>
+
+    <h2>Updating</h2>
+    <p>An update checks your git remote, applies only a fast-forward, refreshes dependencies if they changed, and reinstalls the launcher. It never touches your keys or your sessions.</p>
+    <pre data-shell="shell"><code>./update.sh            # update now
+./update.sh --check    # report whether an update exists
+./update.sh --dry-run  # show what would happen</code></pre>
+    <p><code>zynu-claude</code> keeps its own background updater, which runs before a session at most once an hour and skips a checkout with local changes.</p>
+
+    <h2>Uninstalling</h2>
+    <pre data-shell="shell"><code>./uninstall.sh</code></pre>
+    <p>This removes the launchers and the virtual environment. Your data in <code>~/.lanthorn</code> is kept, because it holds your keys and your sessions; delete that directory yourself if you want it gone.</p>
+
+    <h2>If something goes wrong</h2>
+    <table>
+      <thead><tr><th>Symptom</th><th>Cause and fix</th></tr></thead>
+      <tbody>
+        <tr><td><code>lanthorn: command not found</code></td><td>The bin directory is not on PATH. Open a new shell, or add <code>~/.local/bin</code> to your PATH yourself.</td></tr>
+        <tr><td>No Python 3.11 or later found</td><td>The installer reports this rather than substituting an older interpreter. Install 3.11 or newer and run it again.</td></tr>
+        <tr><td><code>claude: command not found</code></td><td>Only affects the second menu row. Install Claude Code, or choose <code>lanthorn</code> instead.</td></tr>
+        <tr><td>The session opens but every turn fails</td><td>No usable upstream. Run the provider picker again, or set one inside the session.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="btn-row">
+      <a class="btn btn-primary" href="https://github.com/izynu/Lanthorn/releases/latest">Download</a>
+      <a class="btn" href="../usage/">Next: usage</a>
+    </div>
+
+  </div>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <span>Lanthorn · GPL-3.0</span>
+    <span class="muted">Not affiliated with Anthropic.</span>
+    <nav aria-label="Footer">
+      <a href="../install/">Install</a>
+      <a href="../usage/">Usage</a>
+      <a href="../privacy/">Privacy</a>
+      <a href="../terms/">Terms</a>
+      <a href="https://github.com/izynu/Lanthorn">GitHub</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

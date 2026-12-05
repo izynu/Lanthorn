@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# zynu-browse — one browser command that picks the right engine for the job.
+#
+#   zynu-browse read <url>              fast text/HTML extraction (Obscura)
+#   zynu-browse read <url> --eval EXPR  run JavaScript, return the result
+#   zynu-browse scrape <url>...         many URLs at once (Obscura, concurrent)
+#   zynu-browse interact <url>          open a real browser for clicks/forms (Bladebro)
+#   zynu-browse see <what>              read the open page: content|outline|model (Bladebro)
+#   zynu-browse act <ref> <action>      click/type/fill on the open page (Bladebro)
+#   zynu-browse shot [--marks]          screenshot the open page (Bladebro)
+#   zynu-browse stop                    close the interactive browser
+#   zynu-browse which                   show which engines are available
+#
+# Why two engines
+# ---------------
+# Obscura is a Rust/V8 headless engine with no Chromium process: it is the fast,
+# low-cost choice for reading many pages or extracting static content. Bladebro
+# drives a real Chromium: it is the right choice when a page needs clicks, a
+# signed-in session, or JavaScript that only a full browser runs.
+#
+# Routing, automatic
+# ------------------
+# `read` and `scrape` use Obscura; if it is not installed they fall back to
+# Bladebro's non-interactive read. `interact` and the tools that follow it use
+# Bladebro; if it is not installed they say so rather than half-working.
+
+set -uo pipefail
+
+OBSCURA="${ZYNU_OBSCURA_BIN:-$(command -v obscura || true)}"
+[[ -z "$OBSCURA" && -x /root/Tools/obscura/obscura ]] && OBSCURA=/root/Tools/obscura/obscura
+BLADE="${ZYNU_BLADEBRO_BIN:-$(command -v bladebro || true)}"
+
+# Bladebro keeps its own home so it never touches a real browser profile.
+export BLADE_HOME="${BLADE_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/zynu-claude/bladebro}"
+
+die() { printf 'zynu-browse: %s\n' "$*" >&2; exit 1; }
+
+usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; }
+
+need_obscura() {
+  [[ -n "$OBSCURA" ]] || die "Obscura is not installed. Set ZYNU_OBSCURA_BIN or add it to PATH."
+}
+need_blade() {
+  [[ -n "$BLADE" ]] || die "Bladebro is not installed. Run 'npm install -g bladebro', or set ZYNU_BLADEBRO_BIN."
+}
+
+cmd="${1:-}"; shift || true
+
+case "$cmd" in
+  read)
+    url="${1:?usage: zynu-browse read <url> [--eval EXPR]}"; shift || true
+    eval_expr=""
+    while (($#)); do
+      case "$1" in
+        --eval) eval_expr="${2:-}"; shift 2 ;;
+        --eval=*) eval_expr="${1#--eval=}"; shift ;;
+        *) shift ;;
+      esac
+    done
+    if [[ -n "$OBSCURA" ]]; then
+      args=("$url" --allow-private-network)
+      [[ -n "$eval_expr" ]] && args=(--eval "$eval_expr" "$url" --allow-private-network)
+      exec "$OBSCURA" fetch "${args[@]}"
+    fi
+    need_blade
+    "$BLADE" nav "$url" >/dev/null 2>&1 || die "could not open $url"
+    "$BLADE" see content
+    "$BLADE" stop >/dev/null 2>&1 || true
+    ;;
+
+  scrape)
+    need_obscura
+    exec "$OBSCURA" scrape "$@" --allow-private-network
+    ;;
+
+  interact|open|nav)
+    url="${1:?usage: zynu-browse interact <url>}"; shift || true
+    need_blade
+    exec "$BLADE" nav "$url" "$@"
+    ;;
+
+  see|act|state|run|vision|shot)
+    need_blade
+    # Bladebro's own subcommands, forwarded as-is. `vision` is exposed as `shot`.
+    sub="$cmd"; [[ "$cmd" == "shot" ]] && sub="vision"
+    exec "$BLADE" "$sub" "$@"
+    ;;
+
+  stop)
+    [[ -n "$BLADE" ]] && "$BLADE" stop 2>/dev/null
+    ;;
+
+  which)
+    printf 'obscura:  %s\n' "${OBSCURA:-not found}"
+    printf 'bladebro: %s\n' "${BLADE:-not found}"
+    [[ -n "$OBSCURA" ]] && "$OBSCURA" --version 2>/dev/null | head -1
+    [[ -n "$BLADE" ]] && "$BLADE" --version 2>/dev/null | head -1
+    ;;
+
+  ""|-h|--help|help)
+    usage
+    ;;
+
+  *)
+    die "unknown command: $cmd (try --help)"
+    ;;
+esac

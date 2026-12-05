@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terms and Conditions · Lanthorn</title>
+<meta name="description" content="Licence, warranty and acceptable use for Lanthorn.">
+<link rel="canonical" href="https://izynu.github.io/Lanthorn/terms/">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<meta name="theme-color" content="#241b2f">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M9.5 9.5h13L9.5 22.5h13" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24.5" cy="8" r="2.1" fill="#a2e8c8"/></svg>
+      Lanthorn
+    </a>
+    <nav class="site" aria-label="Main">
+      <a href="../">Overview</a>
+      <a href="../install/">Install</a>
+      <a href="../usage/">Usage</a>
+      <a href="https://github.com/izynu/Lanthorn">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <div class="wrap prose">
+
+    <h1>Terms and Conditions</h1>
+    <p class="small muted">Last updated 28 November 2026.</p>
+
+    <p class="lede">Lanthorn is free software licensed under the GNU General Public License, version 3. These terms summarise that licence; where they differ, the licence text governs.</p>
+
+    <h2>1. The licence</h2>
+    <p>The source is licensed under GPL-3.0. You may run it for any purpose, study it, modify it and redistribute it, provided you keep the same licence and make the source available. The full text is in the repository.</p>
+
+    <h2>2. No warranty</h2>
+    <p>The software is provided "as is", without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose and non-infringement.</p>
+    <p>In no event shall the authors or copyright holders be liable for any claim, damages or other liability, whether in an action of contract, tort or otherwise, arising from, out of or in connection with the software or the use of it.</p>
+
+    <h2>3. What this software does to your machine</h2>
+    <p>Installing it will:</p>
+    <ul>
+      <li>clone the repository into a directory the installer owns</li>
+      <li>create a Python virtual environment and install its dependencies</li>
+      <li>write launchers into <code>~/.local/bin</code></li>
+      <li>append a PATH line to your shell configuration, after making a backup</li>
+      <li>optionally rewrite the colour palette of a supported terminal, if you pass <code>--theme</code></li>
+    </ul>
+    <p>Running it will make outbound requests to the upstream you choose, and update checks will contact GitHub. You are responsible for reviewing the source before running it, which the licence permits and which the repository layout is arranged to make practical.</p>
+
+    <h2>4. Tools that act on your system</h2>
+    <p>Lanthorn can read and write files and run shell commands. A mode decides what it may do without asking, and the scope guard can hard-block hosts. These controls exist to reduce risk; they do not remove it. You remain responsible for what runs on your machine and for the consequences of a command the agent proposes and you approve.</p>
+
+    <h2>5. Your provider account</h2>
+    <p>You need your own account and key from a model provider. Your use of that provider is governed by their terms, not these. This project does not grant you access to any model, does not include a key and cannot mediate a dispute with a provider.</p>
+
+    <h2>6. Acceptable use</h2>
+    <p>This is a general-purpose developer tool that also carries security tooling. You are responsible for compliance with the law in your jurisdiction, with your provider's acceptable use policy, and with the terms of any service you access through it. Use the security commands only against systems you are authorised to test.</p>
+
+    <h2>7. Not affiliated with Anthropic</h2>
+    <p><code>zynu-claude</code> runs Claude Code, a product of Anthropic. This project is not affiliated with, endorsed by or sponsored by Anthropic. "Claude" is used only to describe what the software runs.</p>
+
+    <h2>8. No support obligation</h2>
+    <p>Issues are welcome at <a href="https://github.com/izynu/Lanthorn/issues">the issue tracker</a> and are answered when time allows. Nothing here creates a service level, a support contract, or an obligation to fix any particular defect.</p>
+
+    <h2>9. Changes to these terms</h2>
+    <p>These terms may be revised as the software changes. Each revision is a commit in the public history, so the difference between versions is always visible.</p>
+
+    <h2>10. Contact</h2>
+    <p>Open an issue at <a href="https://github.com/izynu/Lanthorn/issues">github.com/izynu/Lanthorn/issues</a>.</p>
+
+  </div>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <span>Lanthorn · GPL-3.0</span>
+    <span class="muted">Not affiliated with Anthropic.</span>
+    <nav aria-label="Footer">
+      <a href="../install/">Install</a>
+      <a href="../usage/">Usage</a>
+      <a href="../privacy/">Privacy</a>
+      <a href="../terms/">Terms</a>
+      <a href="https://github.com/izynu/Lanthorn">GitHub</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

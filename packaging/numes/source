@@ -1,0 +1,27 @@
+# Lanthorn — Numes profile (template).
+#
+# No credential ships in this repository: a key committed to a public repo is
+# a budget anyone can spend. The token below is empty on purpose, and an empty
+# token is what makes /source-numes name its setup step instead of sending
+# nothing upstream and reporting the 401 as if the account broke.
+#
+# Set your own key with `/numes-api-setup sk-numes-v1-…`, which writes it to
+# ~/.lanthorn/numes/source (mode 600). That file is read before this one, so
+# your key never touches the repository. Get one at
+# https://numes.ai/dashboard/keys
+#
+# Numes serves Chat Completions itself and has no /v1/messages route, so there
+# is no proxy on this route: the URL below is the upstream, not a localhost
+# port. Lanthorn translates through lanthorn/openai_compat.py.
+
+export ANTHROPIC_BASE_URL="https://api.numes.ai/api/v1"
+export ANTHROPIC_AUTH_TOKEN=""
+# A :free id, so a fresh clone costs nothing on its first turn. The live
+# catalog carries 300+ ids — /numes-models lists them, free ones first.
+export ANTHROPIC_MODEL="deepseek/deepseek-v4.1-flash:free"
+
+# Load-bearing: an empty string keeps ANTHROPIC_AUTH_TOKEN authoritative and
+# clears any real API key inherited from the shell.
+export ANTHROPIC_API_KEY=""
+
+export MODEL_DEFAULT="deepseek/deepseek-v4.1-flash:free"

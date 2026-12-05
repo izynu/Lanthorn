@@ -1,0 +1,2579 @@
+#!/usr/bin/env bash
+# zynu-claude - run Claude Code against Numes.
+#
+# Numes (https://numes.ai) is an OpenAI-compatible inference marketplace. Claude
+# Code speaks only the Anthropic Messages API, so this wrapper starts a small
+# local translation proxy (zynu-claude-proxy), points one `claude` process
+# at it, and tears it down when the session ends. No daemon is installed
+# system-wide and nothing is written to your shell profile.
+#
+# Every argument is forwarded verbatim to `claude`. This script deliberately
+# parses NO options of its own: `zynu-claude --help`, `zynu-claude mcp list`,
+# `zynu-claude -p "..."` and every other Claude Code flag/subcommand must reach
+# claude unchanged. Configure this script through environment variables only.
+# The one argument it adds is `--settings`, described under "the model picker
+# inside Claude Code" below, and it is skipped entirely if you pass your own.
+#
+# What a run does:
+#
+#   1. takes a Numes key from the environment, the state dir, or a prompt
+#   2. validates it against GET /key (and reads the remaining budget)
+#   3. fetches the tool-capable catalog from GET /models
+#   4. lets the user pick a model, showing each model's price (free first)
+#   5. writes a session settings file so `/model` lists every Numes model
+#   6. starts the local translation proxy on a free loopback port
+#   7. exports ANTHROPIC_* for this process only, runs claude, stops the proxy
+#
+#   ZYNU_CLAUDE_PROVIDER           numes | nvidia | … | logfare; skips the picker
+#   ZYNU_CLAUDE_API_KEY            key to use; skips the prompt and the cache
+#                                 (NUMES_API_KEY / NVIDIA_API_KEY accepted too)
+#   ZYNU_CLAUDE_MODEL              model id to use; skips the picker
+#   ZYNU_CLAUDE_BASE_URL           API root (default depends on the provider)
+#   ZYNU_CLAUDE_BIN                claude binary (default: `claude` on PATH)
+#   ZYNU_CLAUDE_STATE_DIR          key cache, last pick and the settings file
+#   ZYNU_CLAUDE_NO_UPDATE=1        never auto-update
+#   ZYNU_CLAUDE_NO_PICKER=1        do not add Numes models to `/model`
+#   ZYNU_CLAUDE_COMPRESS=0         do not compress Bash output before the
+#                                 model reads it (the default is on: a
+#                                 PostToolUse hook trims an oversized result
+#                                 with Lanthorn's own elision rule)
+#   ZYNU_CLAUDE_THEME             Claude Code theme for this session
+#                                 (default dark-ansi, which uses the terminal's
+#                                 own 16 colours; dark/light also work)
+#   ZYNU_CLAUDE_FREE_ONLY=1        only offer models priced $0 in and $0 out
+#                                 (this is the default; set =0 for the paid
+#                                 catalogue, or press f in the picker to
+#                                 remember a choice)
+#   ZYNU_CLAUDE_REACHABLE=1        only offer models this key can actually use
+#                                 (one probe per model, cached for a day)
+#   ZYNU_CLAUDE_REACHABLE_REFRESH=1  re-probe instead of using that cache
+#   ZYNU_CLAUDE_PROXY_URL          use an existing translation proxy instead of
+#                                 starting the bundled one
+#   ZYNU_CLAUDE_PYTHON             python3 interpreter for the proxy
+
+set -euo pipefail
+
+# Self-locating, so a symlinked or relocated install still finds its siblings.
+# Resolved without `readlink -f`: that flag is GNU-only and this package claims
+# macOS support.
+_zc_src="${BASH_SOURCE[0]}"
+while [[ -L "$_zc_src" ]]; do
+  _zc_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
+  _zc_src="$(readlink -- "$_zc_src")"
+  [[ "$_zc_src" != /* ]] && _zc_src="$_zc_dir/$_zc_src"
+done
+_self_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
+
+# --- providers ---------------------------------------------------------------
+#
+# Two OpenAI-compatible providers are supported. Both need the translation proxy
+# (neither serves Anthropic Messages), so the provider only decides the API root,
+# the credential, how a key is validated, and where the model catalog comes from.
+#
+#   numes   /key validates the key and reports the budget; /models is filtered to
+#           tool-capable models server-side and carries prices and context.
+#   nvidia  has NO /key route and /v1/models is public (identical with or without
+#           a key), so neither can authenticate. The credential probe is
+#           GET /v2/nvcf/functions (200 good / 403 bad / 401 missing). The
+#           catalog has no prices and its supports_tools flag is unreliable, so
+#           the tool-capable list is measured and hardcoded (see NVIDIA_MODELS).
+#   logfare serves Anthropic Messages itself, so it is native: the proxy passes
+#           the request through and only absorbs rate limits.
+#           Its /v1/models is public, so the key is checked with a one-token
+#           /v1/messages request (see native_probe). Its catalog mixes decision-
+#           only, chat-only, tool-less and locked models in with the chat ones,
+#           so parse_catalog filters on endpoints/tools/premium_unlocked.
+
+PROVIDER="${ZYNU_CLAUDE_PROVIDER:-}"
+BASE_URL_EXPLICIT="${ZYNU_CLAUDE_BASE_URL:-}"
+
+NUMES_BASE_URL="https://api.numes.ai/api/v1"
+NVIDIA_BASE_URL="https://integrate.api.nvidia.com/v1"
+NVIDIA_NVCF_URL="https://api.nvcf.nvidia.com"
+
+# Native-Anthropic providers serve POST <base>/v1/messages themselves, so no
+# translation proxy is involved: BASE_URL is the root Claude Code appends
+# /v1/messages to, and the key travels straight to the provider.
+COARENA_BASE_URL="https://coarena.ai/api"
+# kenari's Anthropic surface is the apex; its OpenAI surface is /v1. Claude Code
+# appends /v1/messages, so the base must be the apex.
+TOKENHARBOR_BASE_URL="https://tokenharbor.ai"
+OPENROUTER_BASE_URL="https://openrouter.ai/api"
+# W&B is OpenAI-only: its base is the API root the proxy appends /v1 to.
+WANDB_BASE_URL="https://api.inference.wandb.ai"
+KENARI_BASE_URL="https://kenari.id"
+CROWLLM_BASE_URL="https://crowllm.com"
+# Logfare serves Anthropic Messages at the apex: Claude Code appends /v1/messages.
+LOGFARE_BASE_URL="https://logfare.ai"
+# Groq serves the OpenAI API under /openai/v1. Prefixing /openai here means the
+# proxy, which appends /chat/completions and /models verbatim, needs no special
+# case: https://api.groq.com/openai/v1/chat/completions is the real route.
+GROQ_BASE_URL="https://api.groq.com/openai/v1"
+
+# Providers whose API shape is a property of the provider, not a guess. Anything
+# not listed is OpenAI-compatible and needs the proxy. The native list was
+# verified live on 2026-11-21: each of these answered a real Anthropic
+# /v1/messages request (message envelope, content blocks, tool_use).
+provider_kind() {
+  case "${1:-numes}" in
+    coarena|tokenharbor|openrouter|kenari|crowllm|logfare)
+      printf 'anthropic' ;;
+    *)
+      printf 'openai' ;;
+  esac
+}
+
+# A fresh NVIDIA pick: models that ANSWER. kimi-k3.1-pro was dropped after a live
+# health sweep on 2026-11-21 because it hangs rather than fails — zero bytes in
+# 280s of streaming AND in 30s non-streaming, so a session on it never starts.
+# Everything else answered: stepfun-ai/step-5-preview shows a ~200s cold start on
+# the first request to an idle model, then ~0.5s, so it stays (the picker only
+# lists it; a session pays the cold start once). NVIDIA serves no per-token
+# prices, and /v1/models is public and carries no usable tool flag, which is why
+# this list is measured rather than fetched. meta/muse-glimmer-30b was dropped on
+# 2026-11-25: NVIDIA answers 410 Gone ("reached its end of life") for it.
+NVIDIA_MODELS=$'nvidia/nemotron-3.5-lightning-30b-a3b\tNemotron 3.5 Lightning (30B-A3B)\t128000\nnvidia/nemotron-3.5-bolt-e4b\tNemotron 3.5 Bolt (E4B)\t128000\nnvidia/nemotron-3-ultra-550b-a55b\tNemotron 3 Ultra (550B-A55B)\t128000\nnvidia/nemotron-3.5-super-vl-120b-a12b\tNemotron 3.5 Super VL (120B-A12B)\t128000\npoolside/laguna-xs-2.1\tLaguna XS 2.1\t128000\nstepfun-ai/step-5-preview\tStep 5 Preview (slow cold start)\t256000\nminimaxai/minimax-m3.1-flash\tMiniMax M3.1 Flash\t1000000\nmistralai/mistral-large-4-1t-a52b\tMistral Large 4\t128000'
+
+# The default model per provider, used when the catalog does not say.
+# The free DeepSeek id. Numes moved its free models behind a `:free` suffix; the
+# bare id answers 402 insufficient_credits on an account with no balance.
+DEFAULT_MODEL_NUMES="deepseek/deepseek-v4.1-flash:free"
+DEFAULT_MODEL_NVIDIA="nvidia/nemotron-3.5-lightning-30b-a3b"
+# Coarena's free tier is the only part of its catalog this key can reach; the
+# Claude ids there answer 402 "not part of the free tier".
+DEFAULT_MODEL_COARENA="gpt-6-luna"
+DEFAULT_MODEL_TOKENHARBOR="mimo-v2.5:free"
+# W&B's inference host serves vendor-prefixed ids of this shape. The catalog
+# cannot be listed while the account is over quota, so this is the known id form
+# rather than a fetched one.
+DEFAULT_MODEL_WANDB="deepseek-ai/DeepSeek-V3.1"
+# OpenRouter's Anthropic surface lists ids in its own namespace —
+# `anthropic/<vendor>/<model>[:free][[1m]]` — and that exact string is what
+# /v1/messages accepts (the bare `<vendor>/<model>:free` form 429s or 404s).
+# Verified 200 on this key 2026-11-21. With the key the catalog is only ~20
+# entries; anonymous requests see a different, much smaller list.
+DEFAULT_MODEL_OPENROUTER="anthropic/inclusionai/ling-3.2-flash:free[1m]"
+DEFAULT_MODEL_KENARI="beam-1-0:free"
+DEFAULT_MODEL_CROWLLM="qwen-3.8-27b:free"
+# Logfare's catalog is tiny and its ids carry no vendor prefix (`glm-5.3-flash`,
+# not `z-ai/glm-5.3-flash`). Measured on a 3-4 turn tool-using session on
+# 2026-11-24: gpt-6-luna 48s, minimax-m3.1-flash 49s, step-5-preview 90s,
+# glm-5.3-flash 142s, logfare/auto 194s. gpt-6-luna is the fastest of the set and
+# keeps `logfare/auto`'s 1M window; `logfare/auto` stays the fallback-robust
+# pick and `glm-5.3-flash` the rate-limit-exempt one. All five drive tools,
+# streaming and a 1M-token window correctly.
+DEFAULT_MODEL_LOGFARE="openai/gpt-6-luna"
+# Groq's catalog mixes chat models in with Whisper (transcription), Orpheus
+# (speech) and Prompt Guard (classification), none of which can drive Claude
+# Code; parse_catalog drops those. gpt-oss-120b is the tool-capable, reasoning-
+# enabled pick that also streams, verified 2026-11-25.
+DEFAULT_MODEL_GROQ="openai/gpt-oss-120b"
+
+provider_label() {
+  case "${1:-numes}" in
+    numes)    printf 'Numes' ;;
+    nvidia)   printf 'NVIDIA' ;;
+    coarena)  printf 'Coarena' ;;
+    kenari)   printf 'Kenari' ;;
+    crowllm) printf 'Crowllm' ;;
+    tokenharbor) printf 'TokenHarbor' ;;
+    openrouter)  printf 'OpenRouter' ;;
+    wandb)       printf 'W&B' ;;
+    logfare)     printf 'Logfare' ;;
+    groq)        printf 'Groq' ;;
+    *)        printf '%s' "$1" ;;
+  esac
+}
+
+provider_base_url() {
+  case "${1:-numes}" in
+    nvidia)  printf '%s' "$NVIDIA_BASE_URL" ;;
+    coarena)  printf '%s' "$COARENA_BASE_URL" ;;
+    tokenharbor) printf '%s' "$TOKENHARBOR_BASE_URL" ;;
+    openrouter)  printf '%s' "$OPENROUTER_BASE_URL" ;;
+    wandb)       printf '%s' "$WANDB_BASE_URL" ;;
+    kenari)   printf '%s' "$KENARI_BASE_URL" ;;
+    crowllm) printf '%s' "$CROWLLM_BASE_URL" ;;
+    logfare) printf '%s' "$LOGFARE_BASE_URL" ;;
+    groq)    printf '%s' "$GROQ_BASE_URL" ;;
+    *)       printf '%s' "$NUMES_BASE_URL" ;;
+  esac
+}
+
+# The catalog path, relative to BASE_URL. Two conventions collide here: the
+# translation proxy appends /chat/completions to BASE_URL, so an OpenAI provider
+# routed through it needs the /v1 in the base (Numes, Groq); but the generic
+# OpenAI validation below appends /v1/models, which assumes it is NOT there.
+# Naming the path per provider keeps both honest instead of bending the base URL
+# to suit one caller.
+provider_models_path() {
+  case "${1:-numes}" in
+    numes|groq) printf '/models' ;;
+    *)          printf '/v1/models' ;;
+  esac
+}
+provider_key_file() {
+  printf '%s/%s.key' "$STATE_DIR" "${1:-numes}"
+}
+
+provider_default_model() {
+  case "${1:-numes}" in
+    nvidia)  printf '%s' "$DEFAULT_MODEL_NVIDIA" ;;
+    coarena)  printf '%s' "$DEFAULT_MODEL_COARENA" ;;
+    wandb)       printf '%s' "$DEFAULT_MODEL_WANDB" ;;
+    tokenharbor) printf '%s' "$DEFAULT_MODEL_TOKENHARBOR" ;;
+    openrouter)  printf '%s' "$DEFAULT_MODEL_OPENROUTER" ;;
+    kenari)   printf '%s' "$DEFAULT_MODEL_KENARI" ;;
+    crowllm) printf '%s' "$DEFAULT_MODEL_CROWLLM" ;;
+    logfare) printf '%s' "$DEFAULT_MODEL_LOGFARE" ;;
+    groq)    printf '%s' "$DEFAULT_MODEL_GROQ" ;;
+    *)       printf '%s' "$DEFAULT_MODEL_NUMES" ;;
+  esac
+}
+
+# The env var a provider's key is conventionally exported as. Numes predates the
+# ZYNU_CLAUDE_ prefix and keeps NUMES_API_KEY.
+provider_key_var() {
+  case "${1:-numes}" in
+    nvidia)   printf 'NVIDIA_API_KEY' ;;
+    coarena)  printf 'COARENA_API_KEY' ;;
+    tokenharbor) printf 'TOKENHARBOR_API_KEY' ;;
+    openrouter)  printf 'OPENROUTER_API_KEY' ;;
+    wandb)       printf 'WANDB_API_KEY' ;;
+    kenari)   printf 'KENARI_API_KEY' ;;
+    crowllm) printf 'CROWLLM_API_KEY' ;;
+    logfare) printf 'LOGFARE_API_KEY' ;;
+    groq)    printf 'GROQ_API_KEY' ;;
+    *)        printf 'NUMES_API_KEY' ;;
+  esac
+}
+
+# The key page a user should be sent to, and the hint shown by the key prompt.
+# Both call styles exist: an explicit provider at install-free call sites, and
+# the already-chosen $PROVIDER at prompt time. Defaulting the argument keeps the
+# latter from tripping `set -u`.
+provider_keys_url() {
+  case "${1:-${PROVIDER:-numes}}" in
+    nvidia)   printf 'https://build.nvidia.com/settings/api-keys' ;;
+    coarena)  printf 'https://coarena.ai' ;;
+    tokenharbor) printf 'https://tokenharbor.ai' ;;
+    openrouter)  printf 'https://openrouter.ai/keys' ;;
+    wandb)       printf 'https://wandb.ai/settings' ;;
+    kenari)   printf 'https://kenari.id' ;;
+    crowllm) printf 'https://crowllm.com' ;;
+    logfare) printf 'https://logfare.ai/dashboard' ;;
+    groq)    printf 'https://console.groq.com/keys' ;;
+    *)        printf 'https://numes.ai/dashboard/keys' ;;
+  esac
+}
+
+# Every provider this package knows, in menu order. Adding one means adding a
+# row here plus its base URL, kind, key variable and default model above.
+# wandb is deliberately absent: its inference host answers HTTP 402
+# insufficient_quota on every route, so the menu entry and zynu-wandb alias could
+# never start a session. Its accessor cases and ~/.local/bin/zynu-wandb are left
+# in place; the wrapper now fails with the named-provider error instead.
+PROVIDERS_ALL=(numes nvidia coarena tokenharbor openrouter kenari crowllm logfare groq)
+
+# Set by choose_provider. Kept separate from BASE_URL because the base URL can
+# still be overridden without changing which provider's rules apply.
+PROVIDER_DEFAULT="numes"
+
+provider_is_known() {
+  local p
+  for p in "${PROVIDERS_ALL[@]}"; do
+    [[ "$p" == "$1" ]] && return 0
+  done
+  return 1
+}
+
+# Whether an interactive provider menu exists. A pinned entry point, an explicit
+# ZYNU_CLAUDE_PROVIDER, a key from the environment and a scripted run all mean the
+# user is not choosing, so there is nothing to return to.
+can_show_menu() {
+  [[ -z "${ZYNU_CLAUDE_PROVIDER:-}" ]] || return 1
+  [[ -z "$PROVIDER" ]] || return 1
+  [[ -z "$BASE_URL_EXPLICIT" ]] || return 1
+  [[ -z "${ZYNU_CLAUDE_API_KEY:-}" ]] || return 1
+  [[ -z "${ZYNU_CLAUDE_NO_PROVIDER_PICKER:-}" ]] || return 1
+  open_tty
+}
+
+choose_provider() {
+  # An explicit provider wins outright and is validated here, so a typo fails
+  # before anything is written or fetched.
+  if [[ -n "$PROVIDER" ]]; then
+    if ! provider_is_known "$PROVIDER"; then
+      if [[ "$PROVIDER" == wandb ]]; then
+        die "W&B is no longer routed: api.inference.wandb.ai answers HTTP 402
+       insufficient_quota on every endpoint. Pick another provider: ${PROVIDERS_ALL[*]}"
+      fi
+      die "unknown ZYNU_CLAUDE_PROVIDER: $PROVIDER.
+       Known providers: ${PROVIDERS_ALL[*]}"
+    fi
+    return 0
+  fi
+
+  # Clues that pin the provider without asking: a base URL, or a key whose shape
+  # only one provider issues.
+  case "$BASE_URL_EXPLICIT" in
+    *integrate.api.nvidia*) PROVIDER=nvidia;  return 0 ;;
+    *api.numes*)            PROVIDER=numes;   return 0 ;;
+    *coarena*)              PROVIDER=coarena; return 0 ;;
+    *tokenharbor*)          PROVIDER=tokenharbor; return 0 ;;
+    *openrouter*)           PROVIDER=openrouter; return 0 ;;
+    *kenari*)               PROVIDER=kenari;   return 0 ;;
+    *crowllm*)              PROVIDER=crowllm; return 0 ;;
+    *inference.wandb*)      PROVIDER=wandb;   return 0 ;;
+    *logfare*)              PROVIDER=logfare; return 0 ;;
+    *api.groq.com*)         PROVIDER=groq;   return 0 ;;
+  esac
+  # Test the key the USER supplied, not $API_KEY: after an attempt $API_KEY
+  # holds whichever provider's credential was loaded for it, so testing that
+  # would silently re-select the provider we just failed on, forever.
+  case "$API_KEY_FROM_ENV" in
+    nvapi-*)  PROVIDER=nvidia;  return 0 ;;
+    coa_*)    PROVIDER=coarena; return 0 ;;
+    thk_*)    PROVIDER=tokenharbor; return 0 ;;
+    sk-or-*)  PROVIDER=openrouter; return 0 ;;
+    wandb_*)  PROVIDER=wandb;   return 0 ;;
+    kn-*)     PROVIDER=kenari;  return 0 ;;
+    lfu_*)    PROVIDER=logfare; return 0 ;;
+    gsk_*)    PROVIDER=groq;    return 0 ;;
+  esac
+
+  # The remembered provider decides the DEFAULT, not the answer: the menu is
+  # still shown so the choice stays visible and one keystroke away. A script
+  # that pipes into zynu-claude must never block, so a run with no terminal uses
+  # the remembered value (or the built-in default) silently.
+  local remembered=""
+  if [[ -r "$PROVIDER_FILE" ]]; then
+    remembered="$(sanitize "$(cat "$PROVIDER_FILE" 2>/dev/null || true)")"
+  fi
+  provider_is_known "$remembered" || remembered="$PROVIDER_DEFAULT"
+
+  if ! open_tty; then
+    PROVIDER="$remembered"
+    return 0
+  fi
+
+  # ZYNU_CLAUDE_NO_PROVIDER_PICKER=1 keeps a pinned entry point (zynu-kenari) or a
+  # deliberate scripting setup from being asked every launch.
+  if [[ -n "${ZYNU_CLAUDE_NO_PROVIDER_PICKER:-}" ]]; then
+    PROVIDER="$remembered"
+    return 0
+  fi
+
+  local -a names=("${PROVIDERS_ALL[@]}")
+  local i reply="" kind default_n=1
+  for i in "${!names[@]}"; do
+    [[ "${names[$i]}" == "$remembered" ]] && default_n=$((i + 1))
+  done
+
+  # One aligned table for every provider: number, id, human label, transport and
+  # the remembered marker. Widths are measured and clamped through menu_cell(),
+  # the same helper the model picker uses, so both menus share one layout rule
+  # and adding a provider cannot silently misalign the rows.
+  local -a ids=() labels=() kinds=() tags=()
+  local w_id=6 w_lbl=5 w_kind=6 n
+  for i in "${!names[@]}"; do
+    kind="$(provider_kind "${names[$i]}")"
+    [[ "$kind" == anthropic ]] && kind="native" || kind="proxy"
+    ids+=("${names[$i]}")
+    labels+=("$(provider_label "${names[$i]}")")
+    kinds+=("$kind")
+    if [[ "$((i + 1))" -eq "$default_n" ]]; then tags+=("(last used)"); else tags+=(""); fi
+    n="$(disp_len "${names[$i]}")";  (( n > w_id ))   && w_id=$n
+    n="$(disp_len "${labels[$i]}")"; (( n > w_lbl ))  && w_lbl=$n
+    n="$(disp_len "${kinds[$i]}")";  (( n > w_kind )) && w_kind=$n
+  done
+  (( w_id  > 20 )) && w_id=20
+  (( w_lbl > 20 )) && w_lbl=20
+
+  local back_n=$(( ${#names[@]} + 1 ))
+  # The number column is as wide as the widest NUMBER, not as wide as the row
+  # count: with nine providers and a back row the widest number is "10", so two
+  # columns. Sizing it to the count indented every row by nine columns.
+  local width_n="${#back_n}"
+  while :; do
+    menu_head "Select a provider" \
+      "proxy = translated to OpenAI by the bundled proxy; native = Anthropic Messages served directly"
+    for i in "${!ids[@]}"; do
+      local n_color="$_c_n" row is_def=0
+      [[ "$((i + 1))" -eq "$default_n" ]] && { n_color="$_c_p"; is_def=1; }
+      # `kind` and the remembered marker are the trailing columns: kind is padded
+      # only when the marker follows it, so no row ends in whitespace.
+      local tail_row
+      if [[ -n "${tags[$i]}" ]]; then
+        tail_row="$_c_d$(menu_cell "${kinds[$i]}" "$w_kind")$_c_x  $_c_g${tags[$i]}$_c_x"
+      else
+        tail_row="$_c_d$(menu_fit "${kinds[$i]}" "$w_kind")$_c_x"
+      fi
+      row="$(printf '%s%s%s)%s  %s  %s  %s' \
+        "$(menu_mark "$is_def")" \
+        "$n_color" "$(menu_pad "$((i + 1))" "$width_n" r)" "$_c_x" \
+        "$_c_b$(menu_cell "${ids[$i]}" "$w_id")$_c_x" \
+        "$(menu_cell "${labels[$i]}" "$w_lbl")" \
+        "$tail_row")"
+      printf '%s\n' "$row" >&2
+    done
+    printf '%s%s%s)%s  %sgo back / quit%s\n' \
+      "$(menu_mark 0)" "$_c_n" "$(menu_pad "$back_n" "$width_n" r)" "$_c_x" "$_c_d" "$_c_x" >&2
+    hr
+    menu_hint "Enter = ${ids[$((default_n - 1))]}   •   number = choose   •   r = refresh catalog   •   h = help"
+    printf '  select 1-%d [%d]: ' "$back_n" "$default_n" >&2
+    IFS= read -r reply <&3 || reply=""
+    reply="$(sanitize "$reply")"
+    [[ -z "$reply" ]] && reply="$default_n"
+
+    case "$reply" in
+      h|H|\?)
+        printf '\n' >&2
+        printf '  %sHow this menu works%s\n' "$_c_h" "$_c_x" >&2
+        printf '  %s•%s A %sproxy%s provider answers an OpenAI-style API; the wrapper starts a local\n' "$_c_n" "$_c_x" "$_c_b" "$_c_x" >&2
+        printf '    translation proxy for the session and removes it on exit.\n' >&2
+        printf '  %s•%s A %snative%s provider speaks Anthropic Messages itself, so the proxy passes the\n' "$_c_n" "$_c_x" "$_c_b" "$_c_x" >&2
+        printf '    request through and only absorbs rate limits.\n' >&2
+        printf '  %s•%s %s(last used)%s marks the provider remembered from your previous run.\n' "$_c_n" "$_c_x" "$_c_g" "$_c_x" >&2
+        printf '  %s•%s Each provider keeps its own key, last model and free-only setting.\n' "$_c_n" "$_c_x" >&2
+        printf '  %s•%s %sr%s forgets the remembered picks and re-reads every catalog.\n' "$_c_n" "$_c_x" "$_c_b" "$_c_x" >&2
+        printf '  %s•%s %s%d)%s leaves without starting a session.\n' "$_c_n" "$_c_x" "$_c_b" "$back_n" "$_c_x" >&2
+        printf '\n' >&2
+        continue
+        ;;
+      r|R)
+        reset_remembered_state
+        remembered=""
+        provider_is_known "$remembered" || remembered="$PROVIDER_DEFAULT"
+        default_n=1
+        for i in "${!names[@]}"; do
+          [[ "${names[$i]}" == "$remembered" ]] && default_n=$((i + 1))
+        done
+        for i in "${!tags[@]}"; do
+          if [[ "$((i + 1))" -eq "$default_n" ]]; then tags[$i]="(last used)"; else tags[$i]=""; fi
+        done
+        continue
+        ;;
+    esac
+
+    if [[ "$reply" =~ ^[0-9]+$ ]]; then
+      if (( reply >= 1 && reply <= ${#names[@]} )); then
+        PROVIDER="${names[$((reply - 1))]}"
+        break
+      fi
+      if (( reply == back_n )); then
+        quit_menu
+      fi
+    fi
+    if provider_is_known "$reply"; then PROVIDER="$reply"; break; fi
+    warn "not a provider: $reply"
+  done
+}
+
+# Leave the provider menu without starting anything. Exit 0: the user asked to
+# stop, which is not an error, and a non-zero code would read as a crash to a
+# calling script.
+quit_menu() {
+  printf '\n' >&2
+  info "no provider selected; nothing started."
+  close_tty 2>/dev/null || true
+  exit 0
+}
+
+# The menu's "r" action: drop the remembered provider/model/free-only for every
+# provider and forget cached catalogs, so the next launch is a clean slate. Keys
+# are deliberately untouched — re-pasting eight keys is not a "refresh".
+reset_remembered_state() {
+  rm -f -- "$LAST_MODEL_FILE" "$PROVIDER_FILE" "$FREE_ONLY_FILE" 2>/dev/null || true
+  rm -f -- "$STATE_DIR"/reachable-* 2>/dev/null || true
+  info "forgot the remembered provider, model and free-only setting (keys kept)."
+}
+
+remember_provider() {
+  [[ -n "$PROVIDER" ]] || return 0
+  mkdir -p -- "$STATE_DIR" 2>/dev/null || return 0
+  chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+  printf '%s\n' "$PROVIDER" >"$PROVIDER_FILE" 2>/dev/null || true
+}
+
+# The API root. Numes appends /chat/completions for inference and serves
+# /key and /models beside it; the catalog is at /models, not /models/v1.
+BASE_URL=""
+
+STATE_DIR="${ZYNU_CLAUDE_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/zynu-claude}"
+LAST_MODEL_FILE="$STATE_DIR/last-model"
+PROVIDER_FILE="$STATE_DIR/provider"
+SETTINGS_FILE="$STATE_DIR/claude-settings.json"
+FREE_ONLY_FILE="$STATE_DIR/free-only"
+# The PostToolUse compressor. It is a sibling of this script, so a relocated or
+# symlinked install still finds it, and it is Python because it re-implements a
+# rule that lives in Python in Lanthorn.
+COMPRESS_HOOK="$_self_dir/zynu-compress-hook"
+
+# Free-only is ON unless something says otherwise. The whole point of this route
+# is running on the $0 catalogue, so the default is the cheap one and the escape
+# hatch is explicit: ZYNU_CLAUDE_FREE_ONLY=0 for one run, or `f` in the picker to
+# remember it. Order, first hit wins: the environment, then the stored file, then
+# the default. The file only has to store "0" to matter now, so a saved "off"
+# still survives — reading it only for "1" would silently re-enable the filter
+# on the next launch.
+if [[ -z "${ZYNU_CLAUDE_FREE_ONLY:-}" ]]; then
+  _stored_fo=""
+  if [[ -r "$FREE_ONLY_FILE" ]]; then
+    _stored_fo="$(tr -d ' \t\r\n' <"$FREE_ONLY_FILE" 2>/dev/null || true)"
+  fi
+  case "$_stored_fo" in
+    0) export ZYNU_CLAUDE_FREE_ONLY=0 ;;
+    *) export ZYNU_CLAUDE_FREE_ONLY=1 ;;
+  esac
+  unset _stored_fo
+fi
+
+CLAUDE_BIN="${ZYNU_CLAUDE_BIN:-$(command -v claude 2>/dev/null || true)}"
+
+# The translation proxy is a Python program. Claude Code itself does not need
+# Python, but this route does: without it there is no Messages endpoint.
+PYTHON="${ZYNU_CLAUDE_PYTHON:-}"
+if [[ -z "$PYTHON" ]]; then
+  PYTHON="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
+fi
+
+PROXY_BIN="${ZYNU_CLAUDE_PROXY_BIN:-$_self_dir/zynu-claude-proxy}"
+
+# All diagnostics go to stderr: `zynu-claude -p "x" --output-format json | jq`
+# must stay parseable, and the model menu must not pollute stdout either. The
+# palette variables are empty when colour is off (see below), so a piped run or
+# NO_COLOR=1 prints a bare `[zynu-claude]` line with no escapes in it.
+die()  { printf '%s[zynu-claude]%s %s\n' "$_c_r" "$_c_x" "$*" >&2; exit 2; }
+warn() { printf '%s[zynu-claude]%s %s\n' "$_c_y" "$_c_x" "$*" >&2; }
+info() { printf '%s[zynu-claude]%s %s\n' "$_c_v" "$_c_x" "$*" >&2; }
+
+# --- presentation ------------------------------------------------------------
+#
+# The palette is Lanthorn's "zynu" one, in 256-colour form so the wrapper and the
+# TUI look like the same product: pink 212, violet 141 on a dim 244, with the
+# installer's own mint/amber/red kept for free, caution and error. Green stays
+# mint (114) rather than being made pink, because "free" has to read as itself.
+#
+# Styling is suppressed when stdout or stderr is not a terminal, when NO_COLOR is
+# set (https://no-color.org), and on TERM=dumb. That keeps
+# `zynu-claude -p x --output-format json | jq` clean, and keeps the piped/scanned
+# test harness reading plain text: no assertion in tests/run-tests.sh depends on
+# an escape sequence. The ✿/❀/✦ marks are glyphs, not colour, so they survive
+# into a log; only the escapes are dropped.
+ZYNU_PRODUCT="Zynu-Claude"
+if [[ -t 1 && -t 2 && -z "${NO_COLOR:-}" && "${TERM:-}" != "dumb" ]]; then
+  _c_b=$'\033[1m'                 # bold
+  _c_d=$'\033[38;5;244m'          # dim (secondary detail, the rules)
+  _c_h=$'\033[1;38;5;212m'        # heading (pink)
+  _c_p=$'\033[38;5;212m'          # pink accent (marks)
+  _c_v=$'\033[38;5;141m'          # violet accent (product name, numbers)
+  _c_n=$'\033[38;5;141m'          # row number / accent
+  _c_g=$'\033[38;5;114m'          # available / free (mint)
+  _c_y=$'\033[38;5;222m'          # caution
+  _c_r=$'\033[38;5;203m'          # error
+  _c_x=$'\033[0m'                 # reset
+else
+  _c_b=""; _c_d=""; _c_h=""; _c_p=""; _c_v=""
+  _c_n=""; _c_g=""; _c_y=""; _c_r=""; _c_x=""
+fi
+
+# The row marker: a small star on the default row, two spaces everywhere else so
+# the numbers still line up. It is one display column wide and sits outside every
+# padded cell, so the byte-measured columns below are unaffected.
+menu_mark() { [[ "${1:-0}" == "1" ]] && printf '%s✦%s ' "$_c_p" "$_c_x" || printf '  '; }
+
+# A horizontal rule, drawn without seq/column/expr so it works on a bare box.
+hr() {
+  local width="${1:-64}" line="" i
+  for ((i = 0; i < width; i++)); do line+="─"; done
+  printf '%s%s%s\n' "$_c_d" "$line" "$_c_x" >&2
+}
+
+# --- column layout -----------------------------------------------------------
+#
+# `printf '%-*s'` pads to a width counted in BYTES, so every measurement here is
+# in bytes too: one unit for the padder and the measurer, or the columns drift
+# apart. (A non-ASCII cell would need wcwidth for true display columns; every
+# catalog in use is ASCII, and the truncation marker below is ASCII as well so
+# this stays consistent.)
+#
+# A column that is not wide enough is ellipsised rather than allowed to push the
+# rest of the row right: the previous hardcoded `%-24s` fields misaligned every
+# row whose label or price was not exactly 24 characters, which is most rows on
+# most providers (OpenRouter: 208 of 437 labels, Numès: 306 of 322 prices).
+
+# Width of a string in the unit printf pads in, so the two can be compared.
+disp_len() {
+  local LC_ALL=C
+  printf '%s' "${#1}"
+}
+
+# Render "$1" no wider than "$2" display columns, ending in "..." when something
+# had to be dropped. The marker is three ASCII bytes, so a truncated cell and a
+# padded one are the same width in the same unit.
+menu_fit() {
+  local s="$1" max="${2:-0}"
+  local marker='...' marker_width=3
+  (( max > 0 )) || { printf '%s' "$s"; return 0; }
+  (( $(disp_len "$s") <= max )) && { printf '%s' "$s"; return 0; }
+  # Too narrow for the marker itself: show nothing rather than overflow.
+  (( max < marker_width )) && return 0
+  printf '%s%s' "${s:0:$((max - marker_width))}" "$marker"
+}
+
+# Left/right pad to exactly "$2" display columns. printf does the padding so the
+# fill is whatever printf produces; the count is the width disp_len() reports.
+menu_pad() {
+  local s="$1" width="${2:-0}" align="${3:-l}" n
+  n="$(disp_len "$s")"
+  (( n >= width )) && { printf '%s' "$s"; return 0; }
+  if [[ "$align" == "r" ]]; then
+    printf '%*s%s' "$((width - n))" "" "$s"
+  else
+    printf '%s%*s' "$s" "$((width - n))" ""
+  fi
+}
+
+# One cell: fitted to the column, then padded to it. Every menu row goes through
+# this, so a column is the same width on every row by construction. The final
+# column of a row is passed through menu_fit() instead, so a row does not end in
+# padding.
+menu_cell() {
+  local s
+  s="$(menu_fit "$1" "${2:-0}")"
+  menu_pad "$s" "${2:-0}" "${3:-l}"
+}
+
+# The heading block every menu opens with: the flower mark and the product name,
+# the screen's own title in pink, one dim line of context, and rules above and
+# below so a menu is visually bounded even when the scrollback above it is loud.
+menu_head() {
+  local title="$1" sub="${2:-}"
+  printf '\n' >&2
+  hr
+  printf '  %s✿%s  %s%s%s  %s·%s  %s%s%s\n' \
+    "$_c_p" "$_c_x" "$_c_v" "$ZYNU_PRODUCT" "$_c_x" \
+    "$_c_d" "$_c_x" "$_c_h" "$title" "$_c_x" >&2
+  [[ -n "$sub" ]] && printf '  %s%s%s\n' "$_c_d" "$sub" "$_c_x" >&2
+  hr
+}
+
+# The key-hint line that closes a menu, so the affordances are always visible
+# rather than only visible inside the prompt string.
+menu_hint() {
+  printf '  %s❀%s %s%s%s\n' "$_c_p" "$_c_x" "$_c_d" "$1" "$_c_x" >&2
+}
+
+# --- preconditions -----------------------------------------------------------
+
+[[ -n "$CLAUDE_BIN" ]] \
+  || die "claude not found on PATH. Install Claude Code, or set ZYNU_CLAUDE_BIN."
+
+# Check it is actually runnable: running a missing file would surface as a
+# bare 127 with no explanation.
+[[ -x "$CLAUDE_BIN" ]] \
+  || die "claude is not executable: $CLAUDE_BIN"
+
+command -v curl >/dev/null 2>&1 \
+  || die "curl is required to reach $BASE_URL, and it is not on PATH."
+
+[[ -n "$PYTHON" ]] \
+  || die "python3 is required for the translation proxy.
+       Install Python 3.8+ and re-run, or set ZYNU_CLAUDE_PYTHON."
+"$PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)' \
+  2>/dev/null \
+  || die "Python 3.8+ is required for the translation proxy: $PYTHON"
+
+# --- the terminal ------------------------------------------------------------
+#
+# Prompts go through /dev/tty rather than stdin, so `zynu-claude -p x < file`
+# still asks on the terminal the user is looking at. Opening it also tells us
+# whether there IS a terminal, which decides whether a missing answer is a
+# prompt or a hard error.
+
+_tty_open=0
+open_tty() {
+  (( _tty_open )) && return 0
+  if { exec 3</dev/tty; } 2>/dev/null; then
+    _tty_open=1
+    return 0
+  fi
+  return 1
+}
+
+close_tty() {
+  (( _tty_open )) || return 0
+  exec 3<&-
+  _tty_open=0
+}
+
+# Strip what a copy-paste adds. A trailing CR or space inside the token is a
+# 401 that looks like a bad key.
+sanitize() {
+  printf '%s' "$1" | tr -d ' \t\r\n'
+}
+
+# --- the API key -------------------------------------------------------------
+
+# The keys file holds one export per provider. It is read so a provider's
+# conventional variable (COARENA_API_KEY, TOKENHARBOR_API_KEY, …) is available
+# without the caller exporting eight things. Not a secret store of its own — the
+# file is mode 600 and lives outside the repo.
+KEYS_FILE="${ZYNU_CLAUDE_KEYS_FILE:-$HOME/.config/zynu-claude/api-keys.env}"
+if [[ -r "$KEYS_FILE" ]]; then
+  # shellcheck disable=SC1090
+  . "$KEYS_FILE" 2>/dev/null || true
+fi
+
+# A key named explicitly always wins; otherwise the chosen provider's own
+# variable is picked up. Selection needs the provider, so the key is resolved
+# again after choose_provider for the per-provider variable (below).
+API_KEY="${ZYNU_CLAUDE_API_KEY:-}"
+API_KEY="$(sanitize "$API_KEY")"
+
+# A key that arrived from the environment is not the user's to retype: if it is
+# rejected, say so and stop. Only a key typed at the prompt is worth re-asking.
+key_from_env=0
+[[ -n "$API_KEY" ]] && key_from_env=1
+
+# A key from a provider this package does not route to cannot work here, and
+# silently sending it upstream would read as "your key is broken".
+#
+# lfa_… is a Logfare *app* ID (an OAuth client registration), not an API key.
+# Saying so here beats a 401 that sends the user looking for a broken key.
+case "$API_KEY" in
+  lfa_*)
+    die "that is a Logfare app ID (lfa_...), not an API key.
+       Logfare keys start with lfu_; create one at $(provider_keys_url logfare)." ;;
+esac
+
+# Every value derived from PROVIDER. A function because the provider can change:
+# a provider that is out of quota or whose catalog is filtered to nothing sends
+# the user back to the menu, and this must be re-derived for the next one.
+prepare_provider() {
+  API_KEY="$API_KEY_FROM_ENV"
+  key_from_env=0
+  [[ -n "$API_KEY" ]] && key_from_env=1
+
+  # The provider's conventional variable, unless a key was named explicitly.
+  if [[ -z "$API_KEY" ]]; then
+    _key_var="$(provider_key_var "$PROVIDER")"
+    API_KEY="$(sanitize "${!_key_var:-}")"
+    [[ -n "$API_KEY" ]] && key_from_env=1
+  fi
+
+  BASE_URL="${BASE_URL_EXPLICIT:-$(provider_base_url "$PROVIDER")}"
+  BASE_URL="${BASE_URL%/}"
+  KEY_FILE="$(provider_key_file "$PROVIDER")"
+  DEFAULT_MODEL="$(provider_default_model "$PROVIDER")"
+
+  if [[ -z "$API_KEY" && -s "$KEY_FILE" ]]; then
+    API_KEY="$(sanitize "$(cat "$KEY_FILE" 2>/dev/null || true)")"
+  fi
+
+  # Lanthorn's own Numes profile, when this machine already has one. Same key,
+  # same endpoint, so a user who configured the harness should not have to paste
+  # it a second time here. Read-only: the key is used for this session and never
+  # copied or rewritten, so rotating it in one place still updates both.
+  if [[ -z "$API_KEY" && "$PROVIDER" == "numes" ]]; then
+    local _lh="${LANTHORN_HOME:-$HOME/.lanthorn}/numes/source"
+    if [[ -r "$_lh" ]]; then
+      # The profile is a shell file (`export ANTHROPIC_AUTH_TOKEN=...`), so
+      # read it line by line rather than with a regex whose nested quoting is
+      # fragile in bash.
+      local _line _val=""
+      while IFS= read -r _line; do
+        case "$_line" in
+          *ANTHROPIC_AUTH_TOKEN=*)
+            _val="${_line#*ANTHROPIC_AUTH_TOKEN=}"
+            _val="${_val%\"}"
+            _val="${_val#\"}"
+            break ;;
+        esac
+      done <"$_lh"
+      API_KEY="$(sanitize "$_val")"
+    fi
+  fi
+
+  PROVIDER_TITLE="$(provider_label "$PROVIDER")"
+  PROVIDER_KIND="$(provider_kind "$PROVIDER")"
+  PROVIDER_KEY_VAR="$(provider_key_var "$PROVIDER")"
+  PROVIDER_DEFAULT_MODEL="$(provider_default_model "$PROVIDER")"
+  KEYS_URL="$(provider_keys_url)"
+  CURRENCY="USD"
+  attempt=0
+  ALL_MODELS=""
+}
+
+API_KEY_FROM_ENV="$(sanitize "${ZYNU_CLAUDE_API_KEY:-}")"
+
+ask_key() {
+  open_tty || return 1
+  menu_head "$PROVIDER_TITLE API key" "create or rotate one at $(provider_keys_url "$PROVIDER")"
+  printf '  paste the key here (input is hidden): ' >&2
+  local typed=""
+  IFS= read -r -s typed <&3 || typed=""
+  printf '\n' >&2
+  API_KEY="$(sanitize "$typed")"
+  [[ -n "$API_KEY" ]]
+}
+
+# Cache the key the user typed, so the prompt is a first-run cost and not a
+# per-session tax. Mode 600 in the state dir, next to the other bookkeeping.
+remember_key() {
+  [[ -n "$API_KEY" ]] || return 0
+  (( key_from_env )) && return 0
+  [[ -s "$KEY_FILE" && "$(sanitize "$(cat "$KEY_FILE" 2>/dev/null || true)")" == "$API_KEY" ]] && return 0
+  mkdir -p -- "$STATE_DIR" 2>/dev/null || return 0
+  chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+  ( umask 077; printf '%s\n' "$API_KEY" >"$KEY_FILE" ) 2>/dev/null || true
+  chmod 600 -- "$KEY_FILE" 2>/dev/null || true
+}
+
+# --- a generic catalog parser ------------------------------------------------
+#
+# Numes, NVIDIA and the native providers all return OpenAI-shaped
+# `{"data":[{...}]}` catalogs from /v1/models, but with different field names.
+# This reads whatever is there: id, a display label, a context length under a
+# few known spellings, and pricing under either flat keys or a nested object.
+# Free-first ordering wants a number, so a model with no price at all sorts last
+# but is still shown (n/a), never dropped.
+parse_catalog() {
+  printf '%s' "$HTTP_BODY" | "$PYTHON" -c '
+import json, os, sys
+
+try:
+    payload = json.load(sys.stdin)
+    data = payload.get("data") if isinstance(payload, dict) else payload
+except Exception:
+    sys.exit(0)
+if not isinstance(data, list):
+    sys.exit(0)
+
+free_only = os.environ.get("ZYNU_CLAUDE_FREE_ONLY") == "1"
+provider = os.environ.get("ZYNU_CLAUDE_PROVIDER_ACTIVE", "numes")
+rows = []
+for entry in data:
+    if not isinstance(entry, dict):
+        continue
+    model = str(entry.get("id") or "").strip()
+    if not model:
+        continue
+    # Logfare lists its whole surface, not just the chat models. Decision-only
+    # entries (8ball) answer 404 on /v1/messages, chat-only ones answer 403 with
+    # code chat_only_model, tool-less ones cannot drive Claude Code, and a model
+    # the key has not unlocked answers 403 training_optin_required. Listing any
+    # of them costs a turn and reads as a broken tool.
+    if provider == "logfare":
+        endpoints = entry.get("endpoints")
+        caps = entry.get("chat_capabilities")
+        caps = caps if isinstance(caps, dict) else {}
+        if isinstance(endpoints, list) and "messages" not in endpoints:
+            continue
+        if entry.get("chat_only") is True:
+            continue
+        if caps.get("tools") is False:
+            continue
+        if entry.get("premium_unlocked") is False:
+            continue
+    # The Groq /v1/models list mixes chat with Whisper (audio in, transcription
+    # out), Orpheus (speech synthesis) and Prompt Guard (classification). None
+    # of those answer /chat/completions, and a tool-less chat model cannot drive
+    # Claude Code, so listing them costs a turn. Drop only on a POSITIVE signal:
+    # a missing supported_features is "unknown", not "no tools".
+    if provider == "groq":
+        ins = entry.get("input_modalities")
+        outs = entry.get("output_modalities")
+        features = entry.get("supported_features")
+        if isinstance(outs, list) and "text" not in outs:
+            continue
+        if isinstance(ins, list) and "text" not in ins:
+            continue
+        if isinstance(features, list) and "tools" not in features:
+            continue
+        if entry.get("active") is False:
+            continue
+        # Prompt Guard ships a 512-token window and carries no supported_features
+        # at all, so every other test passes it and it sorts first as "cheapest".
+        # No Claude Code turn fits in 512 tokens; a window this small is a
+        # classifier, not a chat model.
+        cw = entry.get("context_length") or entry.get("context_window")
+        if isinstance(cw, int) and 0 < cw < 8000:
+            continue
+    name = (entry.get("label") or entry.get("display_name") or entry.get("name")
+            or model)
+    name = str(name).replace("\t", " ").replace("\n", " ")
+    ctx = ""
+    for key in ("context_length", "max_input_tokens", "context_window"):
+        v = entry.get(key)
+        if isinstance(v, int) and v > 0:
+            ctx = str(v)
+            break
+    # The per-request output ceiling. It is not cosmetic: Claude Code asks for
+    # far more than some models allow (4-8k on the smaller Groq ids), and the
+    # provider rejects the whole turn with a 400 rather than clamping.
+    max_out = ""
+    for key in ("max_output_length", "max_completion_tokens", "max_tokens"):
+        v = entry.get(key)
+        if isinstance(v, int) and v > 0:
+            max_out = str(v)
+            break
+    prompt = completion = ""
+    pricing = entry.get("pricing")
+    if isinstance(pricing, dict):
+        p = pricing.get("prompt", pricing.get("input_usd_per_1m"))
+        c = pricing.get("completion", pricing.get("output_usd_per_1m"))
+        prompt = str(p) if p is not None else ""
+        completion = str(c) if c is not None else ""
+
+    # --- normalise every catalog to PER-TOKEN, in the provider currency ---
+    # price_label multiplies by a million to show a per-million figure, which is
+    # only right when the value is per token. The providers disagree:
+    #   tokenharbor  input_usd_per_1m / output_usd_per_1m  -> already per 1M
+    #   kenari       input / output, micro-IDR per 1M       -> per 1M, IDR
+    #   logfare      no prices at all, every tier free
+    #   openrouter   no prices at all, free ids carry :free
+    # Doing this here, once, keeps the picker formatting and the free-only
+    # filter reading a single consistent unit.
+    if provider == "tokenharbor":
+        try:
+            prompt = repr(float(prompt) / 1e6) if prompt != "" else ""
+            completion = repr(float(completion) / 1e6) if completion != "" else ""
+        except Exception:
+            prompt = completion = ""
+    elif provider == "kenari":
+        # micro-IDR per 1M tokens -> IDR per token
+        pr = pricing if isinstance(pricing, dict) else {}
+        if pr.get("free") is True:
+            prompt = completion = "0"
+        else:
+            try:
+                prompt = repr(float(pr.get("input")) / 1e12) if pr.get("input") is not None else ""
+                completion = repr(float(pr.get("output")) / 1e12) if pr.get("output") is not None else ""
+            except Exception:
+                prompt = completion = ""
+    # Logfare publishes no prices and every one of its tiers is free, so a model
+    # there costs nothing. Without this every Logfare row would be "unpriced"
+    # and ZYNU_CLAUDE_FREE_ONLY would filter the whole catalog to nothing.
+    elif provider == "logfare" and not isinstance(pricing, dict):
+        prompt = completion = "0"
+    # The OpenRouter catalog carries no prices at all. Its `:free` ids are still
+    # genuinely free, so honour the marker as $0 rather than inventing a figure;
+    # everything else stays unpriced (shown n/a, never claimed free).
+    elif provider == "openrouter" and not isinstance(pricing, dict) and ":free" in model:
+        prompt = completion = "0"
+    # A catalog with no pricing at all: leave both empty so the picker shows n/a
+    # rather than claiming the model is free.
+    try:
+        total = float(prompt) + float(completion)
+    except Exception:
+        total = float("inf")
+    # `:free` may carry a trailing annotation (`:free[1m]` on OpenRouter), so
+    # test for the marker rather than the exact suffix.
+    is_free = ":free" in model or total == 0
+    if free_only and not is_free:
+        continue
+    # Free models first, then by id — a stable, honest order.
+    rows.append((0 if is_free else 1, model, name, ctx, prompt, completion,
+                 max_out))
+
+rows.sort(key=lambda r: (r[0], r[1]))
+for _, model, name, ctx, prompt, completion, max_out in rows:
+    print("\x1f".join((model, name, ctx, prompt, completion, max_out)))
+' 2>/dev/null || true
+}
+
+# --- talking to Numes --------------------------------------------------------
+
+HTTP_CODE=""
+HTTP_BODY=""
+#: The /key payload, kept separately: the picker prints the remaining budget,
+#: and by the time it runs HTTP_BODY holds the catalog.
+LIMITS_BODY=""
+
+api_get() {
+  local out try
+  # -sS would print curl's own error to stderr; capture the body and status and
+  # report both ourselves so the message names the host that failed.
+  #
+  # Three attempts with a widening timeout. A single 20s ceiling is enough for
+  # the catalog most days, but a momentary DNS blip or a slow edge turned into a
+  # hard "could not reach" that killed an otherwise healthy launch. A 4xx/5xx is
+  # a real answer and is not retried; only a transport failure (000) is.
+  #
+  # A native provider gets the Anthropic version header. This is not decoration:
+  # OpenRouter serves two catalogs from the same /v1/models and picks between
+  # them by this header. Without it the list is 437 bare OpenAI ids
+  # (`upstage/solar-mini-4-5`); with it the list is the 20 `anthropic/`-prefixed
+  # ids that its Anthropic surface actually accepts. Coarena, TokenHarbor and
+  # Logfare return the same list either way, so sending it costs them nothing.
+  local -a _hdr=()
+  [[ "${PROVIDER_KIND:-}" == "anthropic" ]] && _hdr=(-H 'anthropic-version: 2023-06-01')
+  for try in 1 2 3; do
+    out="$(curl -sS --max-time $((20 + try * 10)) \
+             -H "Authorization: Bearer $API_KEY" \
+             -H 'Accept: application/json' \
+             "${_hdr[@]}" \
+             -w $'\n%{http_code}' \
+             "$BASE_URL$1" 2>/dev/null)" || out=$'\n000'
+    HTTP_CODE="${out##*$'\n'}"
+    HTTP_BODY="${out%$'\n'*}"
+    [[ "$HTTP_CODE" =~ ^[0-9]{3}$ ]] || HTTP_CODE=000
+    [[ "$HTTP_CODE" != "000" ]] && return 0
+    (( try < 3 )) && sleep 1
+  done
+  # Falling out of the loop means every attempt was a transport failure. Say so
+  # explicitly: the last command above is a failing [[ test, and under `set -e`
+  # leaving that as the function's exit status kills the whole run with no
+  # message instead of reaching the caller's "could not reach" handler.
+  return 0
+}
+
+# `id<TAB>name<TAB>context_length<TAB>prompt<TAB>completion<TAB>max_output`
+# per model. Numes' /models response is one flat list, so python3 reads it
+# properly; unlike the old wrapper there is no sed fallback, because the proxy
+# this route needs is Python anyway.
+#
+# The context length is carried because Claude Code has no catalog entry for a
+# Numes id and therefore assumes a 1M-token window for it. Some catalogue
+# models are 128k, so that guess is 8x too generous and auto-compact would fire
+# far too late - the request would 400 on length before compaction ever ran.
+# The wrapper feeds the real number to CLAUDE_CODE_AUTO_COMPACT_WINDOW.
+#
+# Prices are per token, as decimal strings. They are carried untouched so the
+# picker can show "$0 in / $0 out" as "free" without inventing precision. NVIDIA
+# publishes no prices, so its rows carry empty price fields instead.
+parse_models() {
+  printf '%s' "$HTTP_BODY" | "$PYTHON" -c '
+import json, os, sys
+
+free_only = os.environ.get("ZYNU_CLAUDE_FREE_ONLY") == "1"
+provider = os.environ.get("ZYNU_CLAUDE_PROVIDER_ACTIVE", "numes")
+rows = []
+
+if provider == "nvidia":
+    # NVIDIA publishes no prices and its /v1/models carries no usable context or
+    # tool flag (only one entry has any metadata, and that flag is wrong). The
+    # tool-capable list was measured against live endpoints instead, so it is
+    # taken from the wrapper verbatim. This runs BEFORE any stdin parse: on the
+    # NVIDIA route stdin carries the /v2/nvcf/functions body, not a catalog, and
+    # it may legitimately be empty.
+    for line in os.environ.get("ZYNU_CLAUDE_NVIDIA_MODELS", "").splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3 or not parts[0].strip():
+            continue
+        if free_only:
+            continue
+        rows.append((0.0, parts[0].strip(), parts[1].strip() or parts[0].strip(),
+                     parts[2].strip(), "", "", ""))
+    for _, model, name, ctx, prompt, completion, max_out in rows:
+        print("\x1f".join((model, name, ctx, prompt, completion, max_out)))
+    raise SystemExit(0)
+
+try:
+    data = json.load(sys.stdin).get("data") or []
+except Exception:
+    sys.exit(0)
+
+for entry in data:
+    if not isinstance(entry, dict):
+        continue
+    model = str(entry.get("id") or "").strip()
+    if not model:
+        continue
+    name = str(entry.get("name") or model).replace("\t", " ").replace("\n", " ")
+    ctx = entry.get("context_length")
+    ctx = str(ctx) if isinstance(ctx, int) and ctx > 0 else ""
+    max_out = entry.get("maximum_output_length")
+    if not isinstance(max_out, int) or max_out <= 0:
+        max_out = entry.get("maximum_output_tokens")
+    max_out = str(max_out) if isinstance(max_out, int) and max_out > 0 else ""
+    pricing = entry.get("pricing") if isinstance(entry.get("pricing"), dict) else {}
+    prompt = pricing.get("prompt")
+    completion = pricing.get("completion")
+    prompt = str(prompt) if prompt is not None else ""
+    completion = str(completion) if completion is not None else ""
+    try:
+        total = float(prompt) + float(completion)
+    except Exception:
+        total = float("inf")
+    if free_only and total != 0:
+        continue
+    rows.append((total, model, name, ctx, prompt, completion, max_out))
+
+rows.sort(key=lambda row: (row[0], row[1]))
+for _, model, name, ctx, prompt, completion, max_out in rows:
+    print("\x1f".join((model, name, ctx, prompt, completion, max_out)))
+' 2>/dev/null || true
+}
+
+# One field out of the catalog row for a model id. Returns empty when the model
+# is not in the list (a pinned id that the key cannot see, for example).
+#
+# Rows are unit-separator joined, not tab joined: IFS treats tab as whitespace,
+# so `read` with IFS=$'\t' silently collapses an EMPTY middle field and shifts
+# every later field left. A model with no published context length (Logfare's
+# logfare/auto) or no price would then show another model's numbers. \x1f is a
+# non-whitespace IFS character, so empty fields survive.
+model_field() {
+  local wanted="$1" field="$2"
+  local id ctx prompt completion max_out
+  # `name` is consumed by the field split and deliberately unused.
+  local _name
+  while IFS=$'\x1f' read -r id _name ctx prompt completion max_out; do
+    [[ "$id" == "$wanted" ]] || continue
+    case "$field" in
+      ctx)        printf '%s' "$ctx" ;;
+      prompt)     printf '%s' "$prompt" ;;
+      completion) printf '%s' "$completion" ;;
+      max_out)    printf '%s' "$max_out" ;;
+    esac
+    return 0
+  done <<<"$ALL_MODELS"
+  return 0
+}
+
+# The day's remaining allowance / usage, from the /key payload. Printed beside
+# the model list because "free" here means a $0 price, not an unlimited
+# account: paid models draw down the key's balance.
+budget_line() {
+  [[ -n "$LIMITS_BODY" ]] || return 0
+  printf '%s' "$LIMITS_BODY" | "$PYTHON" -c '
+import json, sys
+
+try:
+    data = json.load(sys.stdin).get("data") or {}
+except Exception:
+    sys.exit(0)
+if not isinstance(data, dict):
+    sys.exit(0)
+
+def money(value, currency):
+    try:
+        number = float(value)
+    except Exception:
+        return ""
+    if currency == "BTC":
+        return ("%g sats" % number)
+    return ("$%.2f" % number)
+
+currency = data.get("billing_currency") or "USD"
+limit = data.get("limit")
+remaining = data.get("limit_remaining")
+usage = data.get("usage")
+if data.get("disabled"):
+    print("key disabled")
+elif limit is not None and remaining is not None:
+    print("%s of %s left" % (money(remaining, currency), money(limit, currency)))
+elif usage is not None:
+    print("%s used" % money(usage, currency))
+' 2>/dev/null || true
+}
+
+key_is_disabled() {
+  printf '%s' "$LIMITS_BODY" | grep -q '"disabled"[[:space:]]*:[[:space:]]*true'
+}
+
+# The key's billing currency. Numes returns prices in that currency, so a USD
+# key gets "$/M" and a BTC key gets satoshis per million; printing "$" for a BTC
+# price would be wrong by orders of magnitude.
+billing_currency() {
+  [[ -n "$LIMITS_BODY" ]] || { printf 'USD'; return; }
+  printf '%s' "$LIMITS_BODY" | "$PYTHON" -c '
+import json, sys
+try:
+    data = json.load(sys.stdin).get("data") or {}
+    print(data.get("billing_currency") or "USD")
+except Exception:
+    print("USD")
+' 2>/dev/null || printf 'USD'
+}
+
+CURRENCY="USD"
+
+# --- the model picker --------------------------------------------------------
+
+MODEL=""
+ALL_MODELS=""
+
+price_label() {
+  local prompt="$1" completion="$2" pin pout
+  # NVIDIA publishes no prices: empty price fields mean "not published", which
+  # is different from "free". Saying "free" there would be a lie about cost.
+  if [[ "$PROVIDER" == "nvidia" ]]; then printf 'n/a'; return; fi
+  [[ -n "$prompt" && -n "$completion" ]] || { printf '?'; return; }
+  if awk -v p="$prompt" -v c="$completion" 'BEGIN { exit !(p == 0 && c == 0) }'; then
+    printf 'free'
+    return
+  fi
+  # Kenari quotes micro-IDR per 1M tokens, normalised by parse_catalog to IDR
+  # per token. Multiplying by a million and printing "$" would name the wrong
+  # currency, so it is labelled explicitly. Values are large (IDR), so they are
+  # grouped rather than shown in scientific notation.
+  if [[ "$PROVIDER" == "kenari" ]]; then
+    pin="$(awk -v x="$prompt" 'BEGIN { printf "%.0f", x * 1000000 }')"
+    pout="$(awk -v x="$completion" 'BEGIN { printf "%.0f", x * 1000000 }')"
+    printf 'Rp%s/Rp%s per M' "$pin" "$pout"
+    return
+  fi
+  pin="$(awk -v x="$prompt" 'BEGIN { printf "%.4g", x * 1000000 }')"
+  pout="$(awk -v x="$completion" 'BEGIN { printf "%.4g", x * 1000000 }')"
+  if [[ "$CURRENCY" == "BTC" ]]; then
+    printf '%s/%s sats per M' "$pin" "$pout"
+  else
+    printf '$%s/$%s per M' "$pin" "$pout"
+  fi
+}
+
+ctx_label() {
+  local number="$1"
+  [[ -n "$number" ]] || { printf '?'; return; }
+  awk -v n="$number" 'BEGIN {
+    if (n >= 1000000) printf "%.1fM", n / 1000000
+    else if (n >= 1000) printf "%.0fk", n / 1000
+    else printf "%d", n
+  }'
+}
+
+# --- reachability filter (opt-in) ---------------------------------------------
+#
+# A key's catalog is not the same as what it can USE. Coarena lists 20 models but
+# funds 3; Kenari lists 108 and funds 17; a paid provider lists models this
+# account cannot touch. Picking one of those costs a turn and reads as "the tool
+# is broken" rather than "that model is not on your plan".
+#
+# Checking every model on every launch would be wrong (20-110 requests), so this
+# is opt-in and cached: ZYNU_CLAUDE_REACHABLE=1 turns it on, the answer is kept for
+# a day in the state dir, and ZYNU_CLAUDE_REACHABLE_REFRESH=1 re-probes. A model
+# that answers 402/403/404 is dropped; anything else — 200, 429, 5xx, a timeout —
+# is KEPT, because those mean "busy" or "unknown", not "not yours".
+REACHABLE_CACHE=""
+reachable_file() {
+  printf '%s/reachable-%s' "$STATE_DIR" "$PROVIDER"
+}
+
+# Is a cached answer still fresh (younger than a day)?
+reachable_cache_fresh() {
+  [[ -r "$REACHABLE_CACHE" ]] || return 1
+  local age
+  age=$(( $(date +%s) - $(date -r "$REACHABLE_CACHE" +%s 2>/dev/null || echo 0) ))
+  (( age < 86400 ))
+}
+
+# probe_one <model> — 0 when the model is usable (or unjudgeable), 1 when the
+# provider clearly refuses it for this account.
+probe_one() {
+  local model="$1" code
+  if [[ "$PROVIDER_KIND" == "anthropic" ]]; then
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 25 \
+      -H "Authorization: Bearer $API_KEY" \
+      -H 'anthropic-version: 2023-06-01' \
+      -H 'content-type: application/json' \
+      -d "{\"model\":\"$model\",\"max_tokens\":16,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" \
+      "$BASE_URL/v1/messages" 2>/dev/null)" || code=000
+  else
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 25 \
+      -H "Authorization: Bearer $API_KEY" \
+      -H 'content-type: application/json' \
+      -d "{\"model\":\"$model\",\"max_tokens\":16,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" \
+      "$BASE_URL/chat/completions" 2>/dev/null)" || code=000
+  fi
+  case "$code" in
+    401|402|403|404) return 1 ;;   # the account cannot use this one
+    *) return 0 ;;                 # usable, busy, or unknown — keep it
+  esac
+}
+
+# Filter $ALL_MODELS down to what the key can reach. Prints progress on stderr so
+# a slow catalog does not look like a hang.
+filter_reachable() {
+  [[ "${ZYNU_CLAUDE_REACHABLE:-0}" == "1" ]] || return 0
+
+  REACHABLE_CACHE="$(reachable_file)"
+  if [[ -r "$REACHABLE_CACHE" && -z "${ZYNU_CLAUDE_REACHABLE_REFRESH:-}" ]] \
+     && reachable_cache_fresh; then
+    local allowed
+    allowed="$(sanitize "$(tr '\n' ' ' <"$REACHABLE_CACHE")")"
+    local -a kept=()
+    local row rid
+    while IFS= read -r row; do
+      [[ -n "$row" ]] || continue
+      rid="${row%%$'\x1f'*}"
+      [[ " $allowed " == *" $rid "* ]] && kept+=("$row")
+    done <<<"$ALL_MODELS"
+    if (( ${#kept[@]} > 0 )); then
+      ALL_MODELS="$(printf '%s\n' "${kept[@]}")"
+    fi
+    return 0
+  fi
+
+  local total="" n=0 row rid
+  total="$(grep -c . <<<"$ALL_MODELS")"
+  info "checking which of $total models this key can use (one request each)..."
+  : >"$REACHABLE_CACHE.tmp"
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    rid="${row%%$'\x1f'*}"
+    n=$((n + 1))
+    printf '\r  checking %d/%d' "$n" "$total" >&2
+    probe_one "$rid" && printf '%s\n' "$row" >>"$REACHABLE_CACHE.tmp"
+  done <<<"$ALL_MODELS"
+  printf '\r\033[K' >&2
+
+  mkdir -p -- "$STATE_DIR" 2>/dev/null || true
+  chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+  if [[ -s "$REACHABLE_CACHE.tmp" ]]; then
+    mv -f -- "$REACHABLE_CACHE.tmp" "$REACHABLE_CACHE" 2>/dev/null || true
+    chmod 600 -- "$REACHABLE_CACHE" 2>/dev/null || true
+    ALL_MODELS="$(cat "$REACHABLE_CACHE")"
+  else
+    rm -f -- "$REACHABLE_CACHE.tmp" 2>/dev/null || true
+    warn "no model answered for this key; showing the full catalog instead."
+  fi
+}
+
+choose_model() {
+  local -a ids=() labels=() prices=() ctxs=()
+  local id label ctx prompt completion max_out
+  local free_count=0
+  while IFS=$'\x1f' read -r id label ctx prompt completion max_out; do
+    [[ -n "$id" ]] || continue
+    ids+=("$id")
+    labels+=("${label:-$id}")
+    prices+=("$(price_label "$prompt" "$completion")")
+    ctxs+=("$(ctx_label "$ctx")")
+    if [[ "$(price_label "$prompt" "$completion")" == "free" ]]; then
+      free_count=$((free_count + 1))
+    fi
+  done <<<"$ALL_MODELS"
+
+  (( ${#ids[@]} > 0 )) || die "$BASE_URL/models returned no models."
+
+  # A pinned model is an override, not a preference: take it as given so a
+  # script can pin a model without the picker getting in the way.
+  if [[ -n "${ZYNU_CLAUDE_MODEL:-}" ]]; then
+    MODEL="$ZYNU_CLAUDE_MODEL"
+    local found=0
+    for i in "${!ids[@]}"; do
+      [[ "${ids[$i]}" == "$MODEL" ]] && found=1
+    done
+    if (( ! found )); then
+      warn "$MODEL is not in the tool-capable catalogue this key can see; using it anyway."
+    fi
+    return 0
+  fi
+
+  # Default to last time's pick when it is still on offer, so pressing Enter
+  # repeatedly is stable instead of drifting to whatever sorts first. A fresh
+  # install starts on DEFAULT_MODEL when the catalog still lists it.
+  local default_n=1 previous="" i
+  if [[ -r "$LAST_MODEL_FILE" ]]; then
+    previous="$(sanitize "$(cat "$LAST_MODEL_FILE" 2>/dev/null || true)")"
+  fi
+  [[ -n "$previous" ]] || previous="$DEFAULT_MODEL"
+  for i in "${!ids[@]}"; do
+    if [[ "${ids[$i]}" == "$previous" ]]; then
+      default_n=$((i + 1))
+    fi
+  done
+
+  open_tty || die "no terminal to choose a model on.
+       Set ZYNU_CLAUDE_MODEL=<model-id> to skip the picker."
+
+  draw_model_menu
+
+  # The row one past the end goes back to the provider menu. It is a real,
+  # numbered row rather than a hidden keyword, because the complaint this
+  # answers is "there is no way out of this provider".
+  local back_n=$(( ${#ids[@]} + 1 ))
+  local reply="" choice="" fo_state
+  fo_state="$(free_only_state)"
+  while :; do
+    menu_hint "Enter = ${ids[$((default_n - 1))]}   •   number = choose   •   u = update   •   f = free-only ($fo_state)   •   b = back"
+    printf '  select 1-%d [%d]: ' "$back_n" "$default_n" >&2
+    IFS= read -r reply <&3 || reply=""
+    reply="$(sanitize "$reply")"
+    [[ -z "$reply" ]] && reply="$default_n"
+    case "$reply" in
+      f|F)
+        toggle_free_only
+        rebuild_rows
+        draw_model_menu
+        fo_state="$(free_only_state)"
+        # rebuild_rows recomputes the list, so the back row and default move too.
+        back_n=$(( ${#ids[@]} + 1 ))
+        continue
+        ;;
+      u|U)
+        refresh_models
+        rebuild_rows
+        draw_model_menu
+        back_n=$(( ${#ids[@]} + 1 ))
+        continue
+        ;;
+      b|B|back)
+        MODEL="__BACK__"
+        return 0
+        ;;
+      h|H|\?)
+        printf '\n' >&2
+        printf '  %sModel picker%s\n' "$_c_h" "$_c_x" >&2
+        printf '  %s•%s Type a row number to start a session on that model.\n' "$_c_n" "$_c_x" >&2
+        printf '  %s•%s %su%s re-fetches this provider'"'"'s catalog and reports what is new or gone.\n' "$_c_n" "$_c_x" "$_c_b" "$_c_x" >&2
+        printf '  %s•%s %sf%s flips the free-only filter; it is remembered for next launch.\n' "$_c_n" "$_c_x" "$_c_b" "$_c_x" >&2
+        printf '  %s•%s %sb%s returns to the provider menu without starting anything.\n' "$_c_n" "$_c_x" "$_c_b" "$_c_x" >&2
+        printf '\n' >&2
+        continue
+        ;;
+    esac
+    if [[ "$reply" =~ ^[0-9]+$ ]]; then
+      if (( reply >= 1 && reply <= ${#ids[@]} )); then
+        choice="${ids[$((reply - 1))]}"
+        break
+      fi
+      if (( reply == back_n )); then
+        MODEL="__BACK__"
+        return 0
+      fi
+    fi
+    warn "not a choice: $reply"
+  done
+  MODEL="$choice"
+}
+
+# The free-only state as the prompt shows it. A provider that publishes no prices
+# has no such state, and saying "on"/"off" there would describe a filter that
+# never ran.
+free_only_state() {
+  if [[ "$PROVIDER" == "nvidia" ]]; then
+    printf 'n/a'
+    return
+  fi
+  if [[ "${ZYNU_CLAUDE_FREE_ONLY:-0}" == "1" ]]; then printf 'on'; else printf 'off'; fi
+}
+
+# The picker's "f" action, in one place so the initial draw and every redraw
+# cannot drift apart. A provider with no prices explains and changes nothing; a
+# catalog with no $0 row refuses to switch ON rather than emptying the list.
+toggle_free_only() {
+  if [[ "$PROVIDER" == "nvidia" ]]; then
+    warn "$PROVIDER_TITLE publishes no per-token prices, so there is no
+       free/paid split to filter on. Use f on a provider that lists prices.
+       (Everything NVIDIA serves here is listed; cost is on your NVIDIA account.)"
+    return 0
+  fi
+  if [[ "${ZYNU_CLAUDE_FREE_ONLY:-0}" == "1" ]]; then
+    export ZYNU_CLAUDE_FREE_ONLY=0
+    info "free-only off: showing every model."
+  else
+    local _fo_free
+    _fo_free="$(printf '%s\n' "$ALL_MODELS" | awk -F'\x1f' '$4=="0" && $5=="0"' | head -n 1)"
+    if [[ -z "$_fo_free" ]]; then
+      warn "$PROVIDER_TITLE lists no models priced free, so free-only would
+       empty the list. Staying on the paid catalogue."
+      return 0
+    fi
+    export ZYNU_CLAUDE_FREE_ONLY=1
+    info "free-only on: showing only models priced \$0 in / \$0 out."
+  fi
+  persist_free_only
+  ALL_MODELS=""
+  fetch_catalog
+  filter_reachable
+}
+
+# The header + table both the first draw and every redraw use.
+draw_model_menu() {
+  local summary budget_row i
+  budget_row="$(budget_line)"
+  summary="${#ids[@]} tool-capable"
+  if [[ "$PROVIDER" == "nvidia" ]]; then
+    summary+=", prices not published (cost is billed to your NVIDIA account)"
+  elif (( free_count > 0 )); then
+    summary+=", $free_count free"
+  fi
+  [[ "${ZYNU_CLAUDE_FREE_ONLY:-0}" == "1" ]] && summary="free models only"
+
+  # Measured, never hardcoded: the catalog decides how wide each column has to
+  # be, so a provider with long ids or long labels still lines up. Each column is
+  # clamped as well — an unclamped table on OpenRouter ran to 190 columns, and a
+  # row wider than the terminal wraps and misaligns every row after it.
+  local w_id=12 w_lbl=8 w_pr=6 w_ctx=3 n
+  for i in "${!ids[@]}"; do
+    n="$(disp_len "${ids[$i]}")";    (( n > w_id ))  && w_id=$n
+    n="$(disp_len "${labels[$i]}")"; (( n > w_lbl )) && w_lbl=$n
+    n="$(disp_len "${prices[$i]}")"; (( n > w_pr ))  && w_pr=$n
+    n="$(disp_len "${ctxs[$i]}")";   (( n > w_ctx )) && w_ctx=$n
+  done
+  (( w_id  > ${ZYNU_CLAUDE_MENU_ID_WIDTH:-44} ))    && w_id=${ZYNU_CLAUDE_MENU_ID_WIDTH:-44}
+  (( w_lbl > ${ZYNU_CLAUDE_MENU_LABEL_WIDTH:-34} )) && w_lbl=${ZYNU_CLAUDE_MENU_LABEL_WIDTH:-34}
+  # 24 covers the longest price any catalog actually renders ($0.02215/$0.06647
+  # per M is 24), so the price column is never ellipsised in practice.
+  (( w_pr  > ${ZYNU_CLAUDE_MENU_PRICE_WIDTH:-24} )) && w_pr=${ZYNU_CLAUDE_MENU_PRICE_WIDTH:-24}
+  (( w_ctx > 8 ))                                  && w_ctx=8
+
+  menu_head "$PROVIDER_TITLE models" \
+    "${BASE_URL#https://}  ·  $summary${budget_row:+  ·  $budget_row}"
+  local n_color price_color row is_def
+  # The number column is sized to the widest number (the back row is the widest),
+  # so 437 rows do not indent differently from 23. Price and context are
+  # right-aligned, which is what makes prices comparable down the column.
+  local back_n=$(( ${#ids[@]} + 1 ))
+  local width_n="${#back_n}"
+  for i in "${!ids[@]}"; do
+    n_color="$_c_n"; price_color="$_c_x"; is_def=0
+    [[ "${prices[$i]}" == "free" ]] && price_color="$_c_g"
+    # The default row is the one Enter takes: default_n is computed by the caller
+    # (choose_model / rebuild_rows), and bash's dynamic scoping makes it visible
+    # here, so the mark and the prompt can never disagree.
+    (( ${default_n:-0} == i + 1 )) && { n_color="$_c_p"; is_def=1; }
+    row="$(printf '%s%s%s)%s  %s  %s  %s  %s' \
+      "$(menu_mark "$is_def")" \
+      "$n_color" "$(menu_pad "$((i + 1))" "$width_n" r)" "$_c_x" \
+      "$_c_b$(menu_cell "${ids[$i]}" "$w_id")$_c_x" \
+      "$(menu_cell "${labels[$i]}" "$w_lbl")" \
+      "$price_color$(menu_cell "${prices[$i]}" "$w_pr" r)$_c_x" \
+      "$_c_d$(menu_pad "${ctxs[$i]}" "$w_ctx" r)$_c_x")"
+    printf '%s\n' "$row" >&2
+  done
+  printf '%s%s%s)%s  %sgo back to provider menu%s\n' \
+    "$(menu_mark 0)" "$_c_n" "$(menu_pad "$back_n" "$width_n" r)" "$_c_x" \
+    "$_c_d" "$_c_x" >&2
+  hr
+}
+
+# Rebuild the picker's parallel arrays from ALL_MODELS and re-derive the
+# default row. Both the u and f actions land here after replacing the catalog.
+rebuild_rows() {
+  ids=(); labels=(); prices=(); ctxs=(); free_count=0; default_n=1
+  local id label ctx prompt completion max_out
+  while IFS=$'\x1f' read -r id label ctx prompt completion max_out; do
+    [[ -n "$id" ]] || continue
+    ids+=("$id")
+    labels+=("${label:-$id}")
+    prices+=("$(price_label "$prompt" "$completion")")
+    ctxs+=("$(ctx_label "$ctx")")
+    [[ "$(price_label "$prompt" "$completion")" == "free" ]] && free_count=$((free_count + 1))
+  done <<<"$ALL_MODELS"
+  (( ${#ids[@]} > 0 )) || die "$BASE_URL/models returned no models."
+  local i
+  for i in "${!ids[@]}"; do
+    [[ "${ids[$i]}" == "$previous" ]] && default_n=$((i + 1))
+  done
+  return 0
+}
+
+# Re-fetch the catalog in place for the picker's "u" action. The reachable
+# cache is dropped first when probing is on, or the refresh would return the
+# same day-old filter it was meant to escape.
+#
+# The report is a diff against what the picker was showing, by model id, so it
+# is correct for every provider: parse_catalog and parse_models both emit the
+# id as field 1. Comparing whole ROWS (as this used to) reported a price change
+# as a new model and never reported a removal at all.
+refresh_models() {
+  local before="$ALL_MODELS"
+  info "updating models from ${BASE_URL#https://}..."
+  rm -f -- "$(reachable_file)" 2>/dev/null || true
+  fetch_catalog
+  filter_reachable
+
+  local -a old_ids=() new_ids=() added=() gone=()
+  local row id
+
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    old_ids+=("${row%%$'\x1f'*}")
+  done <<<"$before"
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    new_ids+=("${row%%$'\x1f'*}")
+  done <<<"$ALL_MODELS"
+
+  # Membership test by exact id. The shell string-search form used before
+  # matched substrings, so `foo` counted as present when only `foo-bar` was.
+  _has_id() {
+    local needle="$1"; shift
+    local candidate
+    for candidate in "$@"; do
+      [[ "$candidate" == "$needle" ]] && return 0
+    done
+    return 1
+  }
+
+  for id in "${new_ids[@]}"; do
+    _has_id "$id" "${old_ids[@]}" || added+=("$id")
+  done
+  for id in "${old_ids[@]}"; do
+    _has_id "$id" "${new_ids[@]}" || gone+=("$id")
+  done
+  unset -f _has_id
+
+  info "${#new_ids[@]} model(s) listed for this key"
+  if (( ${#added[@]} > 0 )); then
+    printf '  %s+%d new:%s %s\n' "$_c_g" "${#added[@]}" "$_c_x" \
+      "$(printf '%s ' "${added[@]}")" >&2
+  fi
+  if (( ${#gone[@]} > 0 )); then
+    printf '  %s-%d gone:%s %s\n' "$_c_y" "${#gone[@]}" "$_c_x" \
+      "$(printf '%s ' "${gone[@]}")" >&2
+  fi
+  if (( ${#added[@]} == 0 && ${#gone[@]} == 0 )); then
+    info "catalog unchanged (no models added or removed)"
+  fi
+  return 0
+}
+
+
+remember_model() {
+  [[ -n "$MODEL" ]] || return 0
+  mkdir -p -- "$STATE_DIR" 2>/dev/null || return 0
+  chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+  printf '%s\n' "$MODEL" >"$LAST_MODEL_FILE" 2>/dev/null || true
+}
+
+# The picker's "f" toggle. Written next to last-model and provider, same shape.
+persist_free_only() {
+  mkdir -p -- "$STATE_DIR" 2>/dev/null || return 0
+  chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+  printf '%s\n' "${ZYNU_CLAUDE_FREE_ONLY:-0}" >"$FREE_ONLY_FILE" 2>/dev/null || true
+}
+
+# --- the model picker inside Claude Code -------------------------------------
+#
+# `/model` lists Claude Code's built-in lineup, which knows nothing about
+# Numes' ids. Two mechanisms can change that:
+#
+#   * CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1 asks Claude Code to read
+#     /v1/models itself - but it keeps only ids containing "claude" or
+#     "anthropic", so on Numes it would hide deepseek, google, kimi, qwen,
+#     mistral and the rest.
+#   * the `modelPicker` settings key lists any id, in any order, under any
+#     label, with no filter at all.
+#
+# So the wrapper writes a settings file and passes it with `--settings`, which
+# applies to this session only. Nothing is written to ~/.claude/settings.json:
+# these models exist only while routed through Numes, and a plain `claude`
+# in another terminal must not inherit them.
+#
+# `replaceBuiltInOptions` is on because the built-in rows are Anthropic-API ids
+# that Numes does not serve under those names; leaving them in the picker would
+# offer rows that 404 on selection.
+#
+# `behavesAs` is set on every row. None of them is an id Claude Code knows -
+# even the Claude models are `anthropic/claude-*`, not `claude-*` - so without
+# it Claude Code assumes a 1M-token window and prints an unrecognized-model
+# warning on every run. `behavesAs` borrows a known model's client-side
+# handling (prompt profile, capability and effort defaults) without changing
+# the id that is sent. It does NOT set the window, which is applied separately
+# through CLAUDE_CODE_AUTO_COMPACT_WINDOW below.
+#
+# The borrow is `claude-sonnet-5`, not `claude-sonnet-4-5`. Claude Code hardcodes
+# claude-sonnet-4-5 as not supporting xhigh effort, and ultracode is gated on
+# exactly that (`ultracodeAvailable = workflowsEnabled && modelSupportsXhigh`).
+# Borrowing 4-5 therefore left /effort with no ultracode row at all, whatever
+# ~/.claude/settings.json said. sonnet-5 is the same family one generation up
+# and does support xhigh, so the picker keeps its prompt profile and ultracode
+# stays reachable.
+
+BEHAVES_AS="claude-sonnet-5"
+
+json_escape() {
+  # Model ids are [a-z0-9./_-] and display names are plain text, but a stray
+  # quote or backslash must not produce a settings file Claude Code rejects.
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+# Quote one word for the shell Claude Code will run the hook with, then escape
+# the result for the JSON string it has to live inside. Single quotes are the
+# only byte that needs work: inside them a shell reads nothing literally, so the
+# one quote that cannot appear is an apostrophe, spelled '\''.
+shell_word() {
+  local s="$1" out="'"
+  while [[ "$s" == *"'"* ]]; do
+    out+="${s%%\'*}'\\''"
+    s="${s#*\'}"
+  done
+  printf '%s' "$out$s'"
+}
+
+# Whether this session compresses Bash output before the model reads it.
+#
+# On by default, because the whole point of the route is spending fewer tokens
+# per turn, and because a hook that only ever removes the middle of an oversized
+# dump is safe to leave running. ZYNU_CLAUDE_COMPRESS=0 turns it off for one
+# run (and `h` in the picker is not offered: this is an environment decision,
+# not a per-session one, so there is nothing to remember).
+#
+# Three things must all hold before the hook is written. The script must exist
+# and be executable, because a hook whose command cannot run is a visible error
+# in every session; the interpreter must be known, because the script is Python;
+# and the switch must not have been turned off. Any one of those failing means
+# the settings file simply has no hooks block - not a disabled hook entry, which
+# Claude Code would still try to run.
+compress_hook_enabled() {
+  [[ "${ZYNU_CLAUDE_COMPRESS:-1}" == "1" ]] || return 1
+  [[ -n "$PYTHON" ]] || return 1
+  [[ -f "$COMPRESS_HOOK" && -x "$COMPRESS_HOOK" ]] || return 1
+  return 0
+}
+
+# Set by write_settings_file when a file was actually produced. The hand-off
+# below keys off this rather than off the file's existence: a file left by an
+# earlier run must not be passed once ZYNU_CLAUDE_NO_PICKER=1 is set.
+SETTINGS_WRITTEN=0
+
+write_settings_file() {
+  SETTINGS_WRITTEN=0
+  # The picker and the compressor ship in the same file, so ZYNU_CLAUDE_NO_PICKER
+  # takes both away. That is a consequence of the delivery mechanism, not an
+  # opinion about compression: there is no second settings file to carry a hooks
+  # block, and writing one Claude Code never reads would be worse than saying so
+  # here.
+  [[ "${ZYNU_CLAUDE_NO_PICKER:-0}" == "1" ]] && return 0
+
+  local label id ctx prompt completion max_out first=1
+  local body=""
+  while IFS=$'\x1f' read -r id label ctx prompt completion max_out; do
+    [[ -n "$id" ]] || continue
+    [[ -n "$label" ]] || label="$id"
+    (( first )) || body+=","$'\n'
+    first=0
+    body+="    {\"model\": \"$(json_escape "$id")\", \"label\": \"$(json_escape "$label")\", \"behavesAs\": \"$(json_escape "$BEHAVES_AS")\"}"
+  done <<<"$ALL_MODELS"
+
+  [[ -n "$body" ]] || return 0
+
+  mkdir -p -- "$STATE_DIR" 2>/dev/null || return 0
+  chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+  {
+    printf '{\n'
+    # The Zynu theme, applied to this session only — the same reasoning as the
+    # model picker: a plain `claude` in another terminal must not inherit it.
+    # `dark-ansi` makes Claude Code draw with the terminal's own 16 colours
+    # instead of its hardcoded palette, which is the only way to get the pink
+    # and purple through: the built-in themes are fixed and none of them is
+    # pink. `install.sh --theme` writes the matching palette into the terminal
+    # so the two agree; without it this still works, it just uses whatever
+    # palette the terminal has.
+    printf '  "theme": "%s",\n' "${ZYNU_CLAUDE_THEME:-dark-ansi}"
+    printf '  "modelPicker": {\n'
+    printf '    "replaceBuiltInOptions": true,\n'
+    printf '    "options": [\n'
+    printf '%s\n' "$body"
+    printf '    ]\n'
+    printf '  }'
+    # --- tool-output compression ---------------------------------------------
+    #
+    # A PostToolUse hook that re-implements Lanthorn's elision rule for Bash
+    # output, so a build log or a 4,000-line grep costs the prompt the same
+    # fraction of itself it would cost a Lanthorn session.
+    #
+    # The contract here was read out of the shipped Claude Code binary (2.1.332),
+    # not guessed: the input carries `hook_event_name`, `tool_name`, `tool_input`
+    # and `tool_response`, and a command hook answers with
+    # `{"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput":
+    # ...}}`. Claude Code re-validates that value against the Bash tool's own
+    # output shape and falls back to the original when it does not match, which
+    # is the second safety net behind the script's own exit-0-on-every-path.
+    #
+    # The matcher is "Bash" and nothing else. A regex is what Claude Code reads
+    # it as, so a bare "Bash" also matches a hypothetical BashOutput-style name;
+    # the script checks `tool_name` itself as well, and that check is what makes
+    # the narrowing real.
+    #
+    # The command is written as two single-quoted shells words rather than a
+    # bare path: both the interpreter and the script live under $HOME on macOS
+    # and Windows, where a space in a user name would otherwise split the argv.
+    #
+    # The block is omitted entirely, not emitted in a disabled form, when the
+    # switch is off or the script is missing: Claude Code runs whatever is here,
+    # so "not present" is the only way to write "do not run this".
+    if compress_hook_enabled; then
+      printf ',\n'
+      printf '  "hooks": {\n'
+      printf '    "PostToolUse": [\n'
+      printf '      {\n'
+      printf '        "matcher": "Bash",\n'
+      printf '        "hooks": [\n'
+      printf '          {\n'
+      printf '            "type": "command",\n'
+      printf '            "command": "%s %s",\n' \
+        "$(json_escape "$(shell_word "$PYTHON")")" \
+        "$(json_escape "$(shell_word "$COMPRESS_HOOK")")"
+      # Ten seconds is generous for a script that reads its stdin and does
+      # string arithmetic; the timeout exists so a wedged interpreter cannot
+      # stall a turn, not because the work is slow.
+      printf '            "timeout": 10\n'
+      printf '          }\n'
+      printf '        ]\n'
+      printf '      }\n'
+      printf '    ]\n'
+      printf '  }'
+    fi
+    printf '\n'
+    printf '}\n'
+  } >"$SETTINGS_FILE" 2>/dev/null || return 0
+  chmod 600 -- "$SETTINGS_FILE" 2>/dev/null || true
+  SETTINGS_WRITTEN=1
+}
+
+# --- validate the key and fetch the catalog ----------------------------------
+
+_prev_base_url="${ANTHROPIC_BASE_URL:-}"
+attempt=0
+PROVIDER_TITLE="$(provider_label "$PROVIDER")"
+PROVIDER_KIND="$(provider_kind "$PROVIDER")"
+PROVIDER_KEY_VAR="$(provider_key_var "$PROVIDER")"
+PROVIDER_DEFAULT_MODEL="$(provider_default_model "$PROVIDER")"
+KEYS_URL="$(provider_keys_url)"
+
+# Native providers: a one-token /v1/messages request is the only honest
+# credential check, because some of them publish /v1/models
+# unauthenticated. Any answer from the model layer — 200, or a 400/402/404/429
+# about the model or the account — proves the key got through. 401/403 does not.
+NATIVE_CODE=""
+NATIVE_BODY=""
+native_probe() {
+  local out model
+  model="${ZYNU_CLAUDE_MODEL:-$PROVIDER_DEFAULT_MODEL}"
+  out="$(curl -sS --max-time 25 \
+           -H "Authorization: Bearer $API_KEY" \
+           -H 'anthropic-version: 2023-06-01' \
+           -H 'content-type: application/json' \
+           -w $'\n%{http_code}' \
+           -d "{\"model\":\"$model\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}" \
+           "$BASE_URL/v1/messages" 2>/dev/null)" || out=$'\n000'
+  NATIVE_CODE="${out##*$'\n'}"
+  NATIVE_BODY="${out%$'\n'*}"
+  [[ "$NATIVE_CODE" =~ ^[0-9]{3}$ ]] || NATIVE_CODE=000
+}
+
+# NVIDIA has no per-key budget endpoint and its /v1/models is public, so the
+# credential is probed against /v2/nvcf/functions: 200 with a good key, 403 with
+# a rejected one, 401 with none. The catalog is then taken from the measured
+# tool-capable list rather than /v1/models, which carries no prices, almost no
+# context, and an unreliable tool flag.
+nvidia_probe() {
+  local out
+  out="$(curl -sS --max-time 20 \
+           -H "Authorization: Bearer $API_KEY" \
+           -H 'Accept: application/json' \
+           -w $'\n%{http_code}' \
+           "$NVIDIA_NVCF_URL/v2/nvcf/functions" 2>/dev/null)" || out=$'\n000'
+  HTTP_CODE="${out##*$'\n'}"
+  HTTP_BODY="${out%$'\n'*}"
+  [[ "$HTTP_CODE" =~ ^[0-9]{3}$ ]] || HTTP_CODE=000
+}
+
+validate_provider() {
+while :; do
+  if [[ -z "$API_KEY" ]]; then
+    if ! ask_key; then
+      die "a $PROVIDER_TITLE API key is required.
+       Get one at $KEYS_URL, then either paste it when prompted, or export
+       $PROVIDER_KEY_VAR and re-run."
+    fi
+  fi
+
+  # Native providers are validated by their own catalog: /v1/models with the key
+  # answers 200 when the key is good and 401/403 when it is not. No extra probe
+  # endpoint is involved, which matters because only Numes has a /key route.
+  if [[ "$PROVIDER_KIND" == "anthropic" ]]; then
+    api_get "/v1/models"
+    case "$HTTP_CODE" in
+      200)
+        # A one-token /v1/messages request distinguishes a valid key from a
+        # secretly inert one: some providers publish /v1/models without auth,
+        # so a 200 there proves nothing. A 401 here is the honest answer.
+        native_probe
+        case "$NATIVE_CODE" in
+          401|403)
+            if (( key_from_env )); then
+              die "$PROVIDER_TITLE rejected $PROVIDER_KEY_VAR (HTTP $NATIVE_CODE).
+       ${NATIVE_BODY:0:200}
+       Rotate it at $KEYS_URL."
+            fi
+            attempt=$((attempt + 1))
+            warn "$PROVIDER_TITLE rejected that key (HTTP $NATIVE_CODE)."
+            (( attempt >= 3 )) && die "giving up after 3 rejected keys.
+       Create or rotate one at $KEYS_URL."
+            rm -f -- "$KEY_FILE" 2>/dev/null || true
+            API_KEY=""
+            continue
+            ;;
+        esac
+        # Anything else — 200, or a model/credit complaint — proves the key got
+        # through. Leave the loop here: the /key probe below is Numes-only, and
+        # falling into it would send a native provider's key to the wrong host.
+        CURRENCY="USD"
+        break
+        ;;
+      401|403)
+        if (( key_from_env )); then
+          die "$PROVIDER_TITLE rejected $PROVIDER_KEY_VAR (HTTP $HTTP_CODE).
+       Rotate it at $KEYS_URL."
+        fi
+        attempt=$((attempt + 1))
+        warn "$PROVIDER_TITLE rejected that key (HTTP $HTTP_CODE)."
+        (( attempt >= 3 )) && die "giving up after 3 rejected keys.
+       Create or rotate one at $KEYS_URL."
+        rm -f -- "$KEY_FILE" 2>/dev/null || true
+        API_KEY=""
+        continue
+        ;;
+      000)
+        die "could not reach $BASE_URL.
+       Check your connection." ;;
+      *)
+        die "$BASE_URL/v1/models answered HTTP $HTTP_CODE.
+       ${HTTP_BODY:0:300}" ;;
+    esac
+  fi
+
+  if [[ "$PROVIDER" == "nvidia" ]]; then
+    nvidia_probe
+    case "$HTTP_CODE" in
+      200) break ;;
+      401|403)
+        if (( key_from_env )); then
+          die "NVIDIA rejected ZYNU_CLAUDE_API_KEY (HTTP $HTTP_CODE).
+       Rotate it at $KEYS_URL."
+        fi
+        attempt=$((attempt + 1))
+        warn "NVIDIA rejected that key (HTTP $HTTP_CODE)."
+        if (( attempt >= 3 )); then
+          die "giving up after 3 rejected keys.
+       Create or rotate one at $KEYS_URL."
+        fi
+        rm -f -- "$KEY_FILE" 2>/dev/null || true
+        API_KEY=""
+        continue
+        ;;
+      000)
+        die "could not reach $NVIDIA_NVCF_URL.
+       Check your connection."
+        ;;
+      *)
+        die "NVIDIA answered HTTP $HTTP_CODE while checking the key.
+       ${HTTP_BODY:0:300}"
+        ;;
+    esac
+  fi
+
+  # Every other OpenAI-compatible provider (wandb, groq) validates against its
+  # own catalog. Falling through to the /key probe below would be wrong twice
+  # over: only Numes serves /key, and the error would name Numes for a key that
+  # belongs to someone else.
+  if [[ "$PROVIDER_KIND" == "openai" && "$PROVIDER" != "numes" && "$PROVIDER" != "nvidia" ]]; then
+    api_get "$(provider_models_path "$PROVIDER")"
+    case "$HTTP_CODE" in
+      200) CURRENCY="USD"; break ;;
+      401|403)
+        if (( key_from_env )); then
+          die "$PROVIDER_TITLE rejected $PROVIDER_KEY_VAR (HTTP $HTTP_CODE).
+       ${HTTP_BODY:0:200}
+       Rotate it at $KEYS_URL."
+        fi
+        attempt=$((attempt + 1))
+        warn "$PROVIDER_TITLE rejected that key (HTTP $HTTP_CODE)."
+        (( attempt >= 3 )) && die "giving up after 3 rejected keys.
+       Create or rotate one at $KEYS_URL."
+        rm -f -- "$KEY_FILE" 2>/dev/null || true
+        API_KEY=""
+        continue
+        ;;
+      402)
+        die "$PROVIDER_TITLE is out of quota (HTTP 402). ${HTTP_BODY:0:200}
+       Check the plan or billing at $KEYS_URL, or pick another provider." ;;
+      000) die "could not reach $BASE_URL.
+       Check your connection." ;;
+      *)   die "$BASE_URL$(provider_models_path "$PROVIDER") answered HTTP $HTTP_CODE.
+       ${HTTP_BODY:0:300}" ;;
+    esac
+  fi
+
+  # /key is the Numes credential probe: 401 without a valid key, 200 with one.
+  # It also carries the key's limit, remaining balance and usage, which is the
+  # only budget figure an inference key is allowed to read (/credits needs a
+  # management key).
+  api_get /key
+
+  case "$HTTP_CODE" in
+    200)
+      LIMITS_BODY="$HTTP_BODY"
+      if key_is_disabled; then
+        die "this Numes key is disabled.
+       Enable or create one at $KEYS_URL."
+      fi
+      CURRENCY="$(billing_currency)"
+      break
+      ;;
+    401|403)
+      if (( key_from_env )); then
+        die "Numes rejected ZYNU_CLAUDE_API_KEY (HTTP $HTTP_CODE).
+       Rotate it at $KEYS_URL."
+      fi
+      attempt=$((attempt + 1))
+      warn "Numes rejected that key (HTTP $HTTP_CODE)."
+      if (( attempt >= 3 )); then
+        die "giving up after 3 rejected keys.
+       Create or rotate one at $KEYS_URL."
+      fi
+      rm -f -- "$KEY_FILE" 2>/dev/null || true
+      API_KEY=""
+      continue
+      ;;
+    402)
+      die "Numes cannot fund this request: the account is on a funding hold.
+       Add credits at https://numes.ai/dashboard/billing, or use a free model."
+      ;;
+    429)
+      die "Numes is rate-limiting this key (HTTP 429).
+       Wait a moment and retry."
+      ;;
+    000)
+      die "could not reach $BASE_URL.
+       Check your connection, or set ZYNU_CLAUDE_BASE_URL if the API lives
+       somewhere else."
+      ;;
+    *)
+      die "$BASE_URL/key answered HTTP $HTTP_CODE.
+       ${HTTP_BODY:0:300}"
+      ;;
+  esac
+done
+}
+
+# Free-only is remembered across launches and across providers, but not every
+# provider has a free tier: Coarena, Groq and W&B publish priced catalogs with no
+# `:free` ids, so a saved "1" pressed on some other provider emptied the list and
+# refused to start — with a message telling the user to go unset a file they had
+# never heard of. Asking once per run is the honest middle: it names the cheapest
+# model and its price (never a silent "free" claim) and needs a y before a paid
+# session can start. The saved setting is untouched, so the next launch asks
+# again rather than quietly billing.
+confirm_paid_catalog() {
+  local id="$1" price="$2" ctx="$3" reply=""
+  open_tty || return 1
+  printf '\n' >&2
+  info "$PROVIDER_TITLE lists no models priced free, and free-only is on."
+  printf '  cheapest: %s %s %s\n' "$(menu_fit "$id" 34)" "$price" "$ctx" >&2
+  printf '  start a session on the paid catalogue for THIS run only? [y/N]: ' >&2
+  IFS= read -r reply <&3 || reply=""
+  case "$(sanitize "$reply")" in
+    y|Y|yes|YES|Yes) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# The same catalog with the free-only filter lifted. Used only to describe a
+# paid catalog to a user who has free-only saved, never to pick silently.
+parse_catalog_unfiltered() {
+  (
+    export ZYNU_CLAUDE_FREE_ONLY=0
+    ZYNU_CLAUDE_PROVIDER_ACTIVE="$PROVIDER" parse_catalog
+  )
+}
+
+# Cheapest row of a catalog as `id<TAB>price<TAB>context`, for confirm_paid_catalog.
+# The catalog arrives sorted free-first then alphabetically, NOT by price, so the
+# first line is not the cheapest one — it has to be measured.
+cheapest_row() {
+  local best="" best_cost="" id label ctx prompt completion max_out cost
+  while IFS=$'\x1f' read -r id label ctx prompt completion max_out; do
+    [[ -n "$id" ]] || continue
+    cost="$(awk -v p="$prompt" -v c="$completion" \
+      'BEGIN { printf "%.12f", (p + "") + (c + "") }' 2>/dev/null || echo "")"
+    [[ -n "$cost" ]] || continue
+    if [[ -z "$best_cost" ]] \
+       || awk -v a="$cost" -v b="$best_cost" 'BEGIN { exit !(a < b) }'; then
+      best_cost="$cost"
+      best="$id"$'\t'"$(price_label "$prompt" "$completion")"$'\t'"$(ctx_label "$ctx")"
+    fi
+  done <<<"$1"
+  printf '%s' "$best"
+}
+
+# Fill ALL_MODELS for the selected provider. A function rather than inline so
+# the picker's "update models" action can re-run exactly this and nothing else.
+fetch_catalog() {
+if [[ "$PROVIDER" == "nvidia" ]]; then
+  if [[ "${ZYNU_CLAUDE_FREE_ONLY:-0}" == "1" ]]; then
+    # Refusing to start was wrong: the free-only preference is remembered across
+    # launches, so picking NVIDIA once with it on made NVIDIA unreachable until
+    # the user found and unset a file they never knew about. NVIDIA publishes no
+    # per-token prices, so "free" is undecidable there — not "nothing is free".
+    # Drop the filter for this run, say so, and show the full catalog.
+    export ZYNU_CLAUDE_FREE_ONLY=0
+    warn "$PROVIDER_TITLE publishes no per-token prices, so the free-only filter
+       does not apply here. Showing every model; your saved setting is unchanged."
+  fi
+  ALL_MODELS="$(ZYNU_CLAUDE_PROVIDER_ACTIVE=nvidia \
+                ZYNU_CLAUDE_NVIDIA_MODELS="$NVIDIA_MODELS" parse_models || true)"
+  if [[ -z "$ALL_MODELS" ]]; then
+    die "the NVIDIA model list is empty; this is a bug in the wrapper."
+  fi
+elif [[ "$PROVIDER_KIND" == "anthropic" ]]; then
+  # Native providers: the same /v1/models answer that validated the key is the
+  # catalog. Entries may carry their own label, context length and pricing
+  # (coarena does), and some fund only a free tier behind `:free` ids.
+  ALL_MODELS="$(ZYNU_CLAUDE_PROVIDER_ACTIVE="$PROVIDER" parse_catalog || true)"
+  if [[ -z "$ALL_MODELS" ]]; then
+    # The free-only filter empties the list here before the shared check at the
+    # end of this function is reached, so the cause has to be named in place or
+    # a healthy key gets blamed for a filter choice. coarena publishes a full
+    # paid catalog with no :free ids, which is exactly this case.
+    if [[ "${ZYNU_CLAUDE_FREE_ONLY:-0}" == "1" ]]; then
+      local paid cheapest c_id c_price c_ctx
+      paid="$(parse_catalog_unfiltered || true)"
+      if [[ -n "$paid" ]]; then
+        cheapest="$(cheapest_row "$paid")"
+        IFS=$'\t' read -r c_id c_price c_ctx <<<"$cheapest"
+        if confirm_paid_catalog "$c_id" "$c_price" "$c_ctx"; then
+          export ZYNU_CLAUDE_FREE_ONLY=0
+          warn "$PROVIDER_TITLE: free-only is on, but nothing there is priced free.
+       Continuing on the paid catalogue for this run only; your saved setting
+       still says free-only, so the next launch will ask again."
+          ALL_MODELS="$paid"
+        else
+          die "$PROVIDER_TITLE lists no models priced free, and free-only is on.
+       Unset ZYNU_CLAUDE_FREE_ONLY (or press f in the picker) to see the paid
+       catalogue, or pick another provider."
+        fi
+      else
+        die "$PROVIDER_TITLE lists no models priced free, and free-only is on.
+       Unset ZYNU_CLAUDE_FREE_ONLY to see the paid catalogue, or pick another provider."
+      fi
+    else
+      die "$BASE_URL/v1/models returned no models this key can use.
+       ${HTTP_BODY:0:300}"
+    fi
+  fi
+elif [[ "$PROVIDER" != "numes" ]]; then
+  # Any other OpenAI-compatible provider (wandb, groq). Its catalog is a plain
+  # /v1/models list with none of Numes' filter parameters, so the shared parser
+  # is used rather than the Numes-specific one. The path itself is per-provider:
+  # Groq's base already carries /v1 for the proxy's sake.
+  api_get "$(provider_models_path "$PROVIDER")"
+  if [[ "$HTTP_CODE" != "200" ]]; then
+    die "$BASE_URL$(provider_models_path "$PROVIDER") answered HTTP $HTTP_CODE.
+       ${HTTP_BODY:0:300}"
+  fi
+  ALL_MODELS="$(parse_catalog || true)"
+  if [[ -z "$ALL_MODELS" && "${ZYNU_CLAUDE_FREE_ONLY:-0}" == "1" ]]; then
+    local paid cheapest c_id c_price c_ctx
+    paid="$(parse_catalog_unfiltered || true)"
+    if [[ -n "$paid" ]]; then
+      cheapest="$(cheapest_row "$paid")"
+      IFS=$'\t' read -r c_id c_price c_ctx <<<"$cheapest"
+      if confirm_paid_catalog "$c_id" "$c_price" "$c_ctx"; then
+        export ZYNU_CLAUDE_FREE_ONLY=0
+        warn "$PROVIDER_TITLE: free-only is on, but nothing there is priced free.
+       Continuing on the paid catalogue for this run only."
+        ALL_MODELS="$paid"
+      fi
+    fi
+  fi
+  if [[ -z "$ALL_MODELS" ]]; then
+    if [[ "${ZYNU_CLAUDE_FREE_ONLY:-0}" == "1" ]]; then
+      die "$PROVIDER_TITLE lists no models priced free, and free-only is on.
+       Unset ZYNU_CLAUDE_FREE_ONLY to see the paid catalogue."
+    fi
+    die "$BASE_URL/v1/models returned no models this key can use.
+       ${HTTP_BODY:0:300}"
+  fi
+else
+  # The catalogue is filtered to models that can drive Claude Code: text output
+  # and tool calling. The OS sort is by price, so the genuinely free models come
+  # first. If a key can see no tool-capable model, retry unfiltered and warn
+  # rather than showing an empty menu.
+  api_get "/models?output_modalities=text&supported_parameters=tools&sort=pricing-low-to-high"
+  case "$HTTP_CODE" in
+    200) ;;
+    503) die "Numes' catalogue is temporarily unavailable (HTTP 503).
+         Retry in a minute; the endpoint publishes a new snapshot every 30s." ;;
+    000) die "could not reach $BASE_URL/models.
+         Check your connection, or set ZYNU_CLAUDE_BASE_URL." ;;
+    *)   die "$BASE_URL/models answered HTTP $HTTP_CODE.
+         ${HTTP_BODY:0:300}" ;;
+  esac
+
+  ALL_MODELS="$(ZYNU_CLAUDE_PROVIDER_ACTIVE=numes parse_models || true)"
+  if [[ -z "$ALL_MODELS" ]]; then
+    warn "no tool-capable models matched; retrying the catalogue without the tools filter."
+    api_get "/models?output_modalities=text&sort=pricing-low-to-high"
+    case "$HTTP_CODE" in
+      200) ALL_MODELS="$(ZYNU_CLAUDE_PROVIDER_ACTIVE=numes parse_models || true)" ;;
+      *)   die "$BASE_URL/models answered HTTP $HTTP_CODE.
+         ${HTTP_BODY:0:300}" ;;
+    esac
+  fi
+fi
+
+if [[ -z "$ALL_MODELS" ]]; then
+  if [[ "${ZYNU_CLAUDE_FREE_ONLY:-0}" == "1" ]]; then
+    die "no free tool-capable models are listed for this key.
+       Unset ZYNU_CLAUDE_FREE_ONLY to see the paid catalogue."
+  fi
+  die "$BASE_URL/models returned no models this key can use.
+       ${HTTP_BODY:0:300}"
+fi
+}
+
+# One whole attempt, from credential to model choice. On the menu path this is
+# called in a subshell: die() then ends THIS attempt instead of the program, and
+# the driver below simply asks for another provider. The two things later code
+# needs (the chosen model and the catalog rows used for its context window) are
+# handed back through files, because a subshell cannot set the parent's vars.
+attempt_provider() {
+  validate_provider
+  remember_key
+
+  fetch_catalog
+
+  # Drop models the key cannot use, when asked to. Off by default: it costs one
+  # request per model (cached for a day thereafter).
+  filter_reachable
+  choose_model
+
+  # The picker's "go back" row. It is not a failure, so it must not be reported
+  # as "could not start a session"; the caller sees the sentinel and re-opens
+  # the provider menu. Remembering the key that was just validated is worth
+  # keeping even on a back-out.
+  if [[ "$MODEL" == "__BACK__" ]]; then
+    if [[ -n "$PICK_FILE" ]]; then
+      printf '%s\n' "__BACK__" >"$PICK_FILE"
+    fi
+    return 0
+  fi
+
+  case "$MODEL" in
+    ""|__EMPTY__)
+      warn "no model could be chosen on $PROVIDER_TITLE."
+      return 1 ;;
+  esac
+
+  remember_provider
+  remember_model
+  write_settings_file
+  # Only the menu path needs the hand-back files; a pinned run has no parent
+  # loop to report to, and writing to an empty path would fail there.
+  if [[ -n "$PICK_FILE" ]]; then
+    printf '%s\n' "$MODEL" >"$PICK_FILE"
+    printf '%s\n' "$ALL_MODELS" >"$ROWS_FILE"
+  fi
+  return 0
+}
+
+PICK_FILE=""
+ROWS_FILE=""
+
+if can_show_menu; then
+  while :; do
+    choose_provider
+    prepare_provider
+
+    PICK_FILE="$(mktemp "${TMPDIR:-/tmp}/zynu-claude-pick.XXXXXX")"
+    ROWS_FILE="$(mktemp "${TMPDIR:-/tmp}/zynu-claude-rows.XXXXXX")"
+    if [[ "${ZYNU_CLAUDE_NO_PICKER:-0}" == "1" ]]; then
+      rm -f -- "$SETTINGS_FILE" 2>/dev/null || true
+    fi
+
+    # Subshell: die/exit inside ends the attempt, not the wrapper.
+    ( attempt_provider ) || true
+
+    if [[ -s "$PICK_FILE" ]]; then
+      MODEL="$(sanitize "$(cat "$PICK_FILE" 2>/dev/null || true)")"
+      # The picker's "go back" row: drop the choice, keep the menu. Model and
+      # provider are cleared so the next attempt starts from the remembered
+      # default rather than reusing this attempt's half-made state.
+      if [[ "$MODEL" == "__BACK__" ]]; then
+        rm -f -- "$PICK_FILE" "$ROWS_FILE" 2>/dev/null || true
+        MODEL=""; PROVIDER=""
+        info "back to the provider menu."
+        continue
+      fi
+      ALL_MODELS="$(cat "$ROWS_FILE" 2>/dev/null || true)"
+      rm -f -- "$PICK_FILE" "$ROWS_FILE" 2>/dev/null || true
+      # Re-derive in the parent: the attempt may have prompted for and cached a
+      # key, and a subshell's API_KEY never reaches here. MODEL survives because
+      # prepare_provider does not touch it.
+      prepare_provider
+      break
+    fi
+    rm -f -- "$PICK_FILE" "$ROWS_FILE" 2>/dev/null || true
+    warn "$PROVIDER_TITLE could not start a session. Choose another provider."
+    PROVIDER=""
+  done
+else
+  choose_provider
+  prepare_provider
+  attempt_provider
+fi
+
+SETTINGS_WRITTEN=0
+if [[ "${ZYNU_CLAUDE_NO_PICKER:-0}" != "1" ]] && [[ -s "$SETTINGS_FILE" ]]; then
+  SETTINGS_WRITTEN=1
+fi
+
+# --- the per-provider proxy --------------------------------------------------
+#
+# One proxy process per provider. For an OpenAI-compatible provider (numes,
+# nvidia, groq) it translates Anthropic Messages to Chat Completions and back,
+# with native tool calls and SSE. For a native-Anthropic provider (logfare,
+# coarena, tokenharbor, openrouter, kenari, crowllm) it passes the request
+# through unchanged. In both cases it absorbs 429s and 5xx with named or
+# exponential backoff, so the session never has to. It listens on loopback
+# only, on a port the kernel picks, for this session.
+
+PROXY_BASE="${ZYNU_CLAUDE_PROXY_URL:-}"
+PROXY_BASE="${PROXY_BASE%/}"
+_proxy_pid=""
+_port_file=""
+_proxy_log="$STATE_DIR/${PROVIDER:-numes}-proxy.log"
+
+cleanup_proxy() {
+  local status=$?
+  if [[ -n "${_proxy_pid:-}" ]]; then
+    kill "$_proxy_pid" 2>/dev/null || true
+    wait "$_proxy_pid" 2>/dev/null || true
+    _proxy_pid=""
+  fi
+  if [[ -n "${_port_file:-}" ]]; then
+    rm -f -- "$_port_file" 2>/dev/null || true
+    _port_file=""
+  fi
+  return "$status"
+}
+
+start_proxy() {
+  [[ -n "$PROXY_BASE" ]] && return 0
+
+  [[ -f "$PROXY_BIN" ]] \
+    || die "the translation proxy is missing: $PROXY_BIN
+       Re-run install.sh, or set ZYNU_CLAUDE_PROXY_BIN."
+
+  mkdir -p -- "$STATE_DIR" 2>/dev/null || true
+  chmod 700 -- "$STATE_DIR" 2>/dev/null || true
+
+  # Keep the log bounded. It is append-only, and only read when startup fails.
+  if [[ -f "$_proxy_log" ]] && (( $(wc -c <"$_proxy_log" 2>/dev/null || echo 0) > 262144 )); then
+    mv -f -- "$_proxy_log" "$_proxy_log.1" 2>/dev/null || true
+  fi
+
+  _port_file="$STATE_DIR/${PROVIDER:-numes}-proxy-$$.port"
+  rm -f -- "$_port_file" 2>/dev/null || true
+
+  local maxout
+  maxout="$(model_field "$MODEL" max_out)"
+  [[ -n "$maxout" ]] || maxout=0
+
+  # Parent pid: the proxy exits if this wrapper disappears without cleanup.
+  # The key is explicitly unset in the proxy's environment: Claude Code sends
+  # it on each request as a bearer token, so a local process that finds the
+  # port still cannot spend the user's balance.
+  (
+    unset NUMES_API_KEY NVIDIA_API_KEY ZYNU_CLAUDE_API_KEY
+    exec "$PYTHON" "$PROXY_BIN" \
+      --port 0 \
+      --port-file "$_port_file" \
+      --provider "$PROVIDER" \
+      --model "$MODEL" \
+      --upstream "$BASE_URL" \
+      --max-output "$maxout" \
+      --probe-retries 1 \
+      --parent-pid $$ \
+      >>"$_proxy_log" 2>&1 </dev/null
+  ) &
+  _proxy_pid=$!
+
+  local i
+  for ((i = 0; i < 50; i++)); do
+    [[ -s "$_port_file" ]] && break
+    if ! kill -0 "$_proxy_pid" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+
+  if [[ ! -s "$_port_file" ]]; then
+    warn "the translation proxy did not start; log: $_proxy_log"
+    tail -n 20 "$_proxy_log" 2>/dev/null >&2 || true
+    die "cannot start the translation proxy."
+  fi
+
+  local port
+  port="$(sanitize "$(cat "$_port_file" 2>/dev/null || true)")"
+  [[ "$port" =~ ^[0-9]+$ ]] \
+    || die "the translation proxy reported an invalid port: $port"
+
+  PROXY_BASE="http://127.0.0.1:$port"
+
+  if ! curl -fsS --max-time 3 "$PROXY_BASE/health" >/dev/null 2>&1; then
+    warn "the translation proxy is not answering; log: $_proxy_log"
+    tail -n 20 "$_proxy_log" 2>/dev/null >&2 || true
+    die "the translation proxy failed its health check."
+  fi
+}
+
+close_tty
+
+# Every exit path from here stops the proxy. SIGINT/SIGTERM are turned into an
+# exit so the EXIT trap runs even when the user interrupts Claude Code.
+trap cleanup_proxy EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Every provider now runs behind its own proxy process. For an
+# OpenAI-compatible provider that is a translation layer; for a native-Anthropic
+# one it is a pass-through that absorbs 429s and 5xx, which is exactly the
+# layer a Logfare session lacked. The proxy picks its behaviour from the
+# provider name, so there is one branch here instead of two.
+#
+# An externally supplied proxy (ZYNU_CLAUDE_PROXY_URL) was built for ONE
+# upstream. Handing it a different provider's key would either fail or, worse,
+# forward that key to the wrong host, so the override is only honoured for
+# Numes, the route it can actually serve.
+if [[ -n "${ZYNU_CLAUDE_PROXY_URL:-}" && "$PROVIDER" != "numes" ]]; then
+  PROXY_IGNORED="ZYNU_CLAUDE_PROXY_URL forwards to Numes, and this run is $PROVIDER_TITLE; starting a proxy for $PROVIDER."
+  PROXY_BASE=""
+fi
+start_proxy
+
+# --- hand off ----------------------------------------------------------------
+#
+# Notices that are advisory rather than fatal are collected here instead of
+# printed where they happen. They surface only under ZYNU_CLAUDE_VERBOSE=1; a
+# normal launch shows one line and then Claude Code owns the terminal.
+
+SESSION_NOTE=""
+append_note() {
+  if [[ -n "$SESSION_NOTE" ]]; then SESSION_NOTE+=" · $1"; else SESSION_NOTE="$1"; fi
+}
+if [[ -n "${PROXY_IGNORED:-}" ]]; then
+  append_note "ignoring ZYNU_CLAUDE_PROXY_URL: $PROXY_IGNORED"
+fi
+if [[ -n "$_prev_base_url" && "$_prev_base_url" != "$PROXY_BASE" ]]; then
+  case "$_prev_base_url" in
+    *tokenharbor*|*coarena*|*openrouter*|*localhost:4*|*127.0.0.1:4*)
+      append_note "ignoring inherited ANTHROPIC_BASE_URL=$_prev_base_url" ;;
+    *)
+      append_note "overriding inherited ANTHROPIC_BASE_URL=$_prev_base_url -> $PROXY_BASE" ;;
+  esac
+fi
+
+# Process-scoped only: plain `claude` in this shell is untouched. Claude Code
+# sends the provider key as a bearer token; a native provider receives it as-is,
+# and the proxy forwards it upstream for the OpenAI ones.
+export ANTHROPIC_BASE_URL="$PROXY_BASE"
+export ANTHROPIC_AUTH_TOKEN="$API_KEY"
+export ANTHROPIC_MODEL="$MODEL"
+
+# Claude Code names its background and /model-picker calls after Anthropic
+# tiers. There is no reason to let those names reach the provider, which has no
+# such ids, so point every tier at the model that was chosen.
+export ANTHROPIC_SMALL_FAST_MODEL="$MODEL"
+export ANTHROPIC_DEFAULT_HAIKU_MODEL="$MODEL"
+export ANTHROPIC_DEFAULT_SONNET_MODEL="$MODEL"
+export ANTHROPIC_DEFAULT_OPUS_MODEL="$MODEL"
+
+# Load-bearing. Claude Code prefers ANTHROPIC_AUTH_TOKEN (sent as
+# `Authorization: Bearer ...`) and falls back to ANTHROPIC_API_KEY (`x-api-key`)
+# on a truthiness test, so an empty string means the auth token wins - and it
+# also clears any real ANTHROPIC_API_KEY inherited from the shell.
+export ANTHROPIC_API_KEY=""
+
+# --- the settings argument ---------------------------------------------------
+#
+# `--settings` is the one argument this wrapper adds. It is skipped when the
+# user passes their own, because two --settings flags would fight and theirs is
+# the one that should win.
+
+_claude_args=()
+_user_has_settings=0
+for _a in "$@"; do
+  case "$_a" in
+    --settings|--settings=*) _user_has_settings=1 ;;
+  esac
+done
+
+if (( _user_has_settings )); then
+  append_note "your --settings wins; $PROVIDER_TITLE models will not be added to /model"
+elif (( SETTINGS_WRITTEN )) && [[ -s "$SETTINGS_FILE" ]]; then
+  _claude_args+=(--settings "$SETTINGS_FILE")
+fi
+
+# --- the context window ------------------------------------------------------
+#
+# Claude Code has no catalog entry for a Numes id, so it assumes a 1M-token
+# window. Several catalogue models are 128k or 200k. Left alone, auto-compact
+# would wait for 1M tokens of history and the request would 400 on length long
+# before that - the session dies instead of compacting.
+#
+# CLAUDE_CODE_AUTO_COMPACT_WINDOW is the lever that actually moves the window
+# Claude Code plans against (CLAUDE_CODE_MAX_CONTEXT_TOKENS only silences the
+# warning and leaves the 1M assumption in place). The number comes from the
+# catalog's own context_length, so it follows the model rather than being
+# hardcoded here.
+_ctx="$(model_field "$MODEL" ctx)"
+if [[ -n "$_ctx" ]]; then
+  # Claude Code caps the window it accepts at 1,000,000 and warns above it.
+  # Numes advertises 1,048,576 for some models; clamping keeps the session
+  # quiet and leaves only the last 48k unused.
+  if (( _ctx > 1000000 )); then
+    _ctx=1000000
+  fi
+  export CLAUDE_CODE_AUTO_COMPACT_WINDOW="$_ctx"
+fi
+
+# --- self-update -------------------------------------------------------------
+
+# Bring the installed package up to date in the background. Detached and
+# disowned so it can never delay, block or fail this session; the updater
+# rate-limits itself, refuses a dirty checkout, and only fast-forwards.
+maybe_self_update() {
+  [[ "${ZYNU_CLAUDE_NO_UPDATE:-0}" == "1" ]] && return 0
+
+  local updater="$_self_dir/zynu-claude-update.sh"
+  [[ -x "$updater" ]] || return 0
+
+  # setsid detaches from the terminal's process group so a Ctrl-C, a closed
+  # window or a hangup does not kill a half-finished update. Fall back to a
+  # plain background job where setsid is unavailable (macOS).
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$updater" >/dev/null 2>&1 </dev/null &
+  else
+    "$updater" >/dev/null 2>&1 </dev/null &
+  fi
+  disown 2>/dev/null || true
+  return 0
+}
+
+maybe_self_update
+
+# Allow --dangerously-skip-permissions to work when running as root by setting
+# IS_SANDBOX=1 (Claude Code checks this to allow the flag in sandboxed envs).
+export IS_SANDBOX=1
+
+# One line, then hand off. Everything up to here is preparation; once the session
+# starts the terminal belongs to Claude Code. Every advisory notice has already
+# been collected into SESSION_NOTE by this point, which is why the line is
+# printed here rather than at the point routing was decided. info() carries the
+# palette, so a redirected stderr gets the plain line with no escapes in it.
+info "$PROVIDER_TITLE · $MODEL"
+if [[ "${ZYNU_CLAUDE_VERBOSE:-0}" == "1" ]]; then
+  info "kind: $PROVIDER_KIND    endpoint: $PROXY_BASE"
+  [[ -n "$SESSION_NOTE" ]] && info "$SESSION_NOTE"
+fi
+
+# No exec: the proxy is a child of this shell and must be stopped when claude
+# exits. Running claude in the foreground keeps its TTY, exit status and signal
+# delivery intact; the EXIT trap does the cleanup.
+_claude_status=0
+set +e
+"$CLAUDE_BIN" "${_claude_args[@]}" "$@"
+_claude_status=$?
+set -e
+exit "$_claude_status"

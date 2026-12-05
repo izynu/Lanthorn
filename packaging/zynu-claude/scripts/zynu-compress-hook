@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""zynu-compress-hook - shrink Bash output before the model ever reads it.
+
+Zynu-Claude spends tokens on tool output the model rarely needs in full: a
+build log, a thousand-line grep, a test runner's stack of dots. Lanthorn's own
+agent trims that with an elision rule in ``lanthorn/tools.py`` (``_truncate``);
+Claude Code cannot reach that function, so this hook re-implements the rule and
+Claude Code runs it as a PostToolUse hook. The wrapper (``zynu-claude``) writes
+it into the per-session settings file, matched to the Bash tool only.
+
+MUST STAY IN STEP with ``_truncate`` in ``lanthorn/tools.py`` and with its
+budget, ``Config.max_output_chars`` (20,000). Both files carry this note. If one
+changes the marker text, the head/tail split, or the default budget, the other
+must change in the same commit: the hook's whole promise is that a Claude Code
+session and a Lanthorn session see the same thing for the same command.
+
+Contract, as read from the shipped Claude Code binary (v2.1.332): a PostToolUse
+hook receives JSON on stdin with ``hook_event_name``, ``tool_name``,
+``tool_input``, ``tool_response`` and ``tool_use_id``; it answers with
+``{"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput":
+...}}`` where ``updatedToolOutput`` replaces the result the model sees. The host
+validates that value against the tool's own output shape - for Bash that is an
+object with ``stdout`` and ``stderr`` - and silently falls back to the original
+if it does not parse. So this script always returns a copy of the original
+object with only the two streams replaced, never a different shape.
+
+Failure policy: print NOTHING and exit 0. A hook that writes an error message,
+or that exits non-zero, becomes a visible hook error in the session, and a
+compression hook has no business costing the operator a turn. Silence is the
+safe answer to every input this script does not fully understand.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+
+# The same ceiling Lanthorn's own agent applies to one tool result. Kept as a
+# literal rather than imported: the wrapper is a separate program that must run
+# from a bare checkout, with no Lanthorn package on sys.path.
+MAX_OUTPUT_CHARS = 20_000
+
+# The one tool this hook is registered for. Checked as well as matched in the
+# settings file: a matcher is a regex over a tool name, and "Bash" as a pattern
+# would also match a hypothetical "BashOutput"-style tool, whose result shape
+# is not this one.
+TOOL_NAME = "Bash"
+
+
+def truncate(text: str, limit: int) -> str:
+    """Elide the middle of an over-long string, keeping both ends.
+
+    Copied from ``_truncate`` in ``lanthorn/tools.py``. The ends are what the
+    model acts on - the command's first line, the last error - and the middle of
+    a long dump is the least informative part of it. Returning *text* unchanged
+    when it fits is what lets the caller tell "nothing to do" from "rewritten".
+    """
+    if len(text) <= limit:
+        return text
+    head = text[: limit // 2]
+    tail = text[-limit // 2 :]
+    return f"{head}\n\n... [truncated {len(text) - limit} chars] ...\n\n{tail}"
+
+
+def _compress_stream(value, limit: int):
+    """Return (new_value, changed) for one stream of a Bash result."""
+    if not isinstance(value, str):
+        return value, False
+    out = truncate(value, limit)
+    return out, out != value
+
+
+def compress_payload(payload, limit: int = MAX_OUTPUT_CHARS) -> str:
+    """Build the hook's stdout for *payload*, or ``""`` for "leave it alone".
+
+    Returning the empty string rather than a valid no-op rewrite is deliberate.
+    PostToolUse hooks run on the ORIGINAL output and the last rewrite wins, so
+    an identity rewrite from this hook could clobber a redaction written by
+    another one. Silence is the only rewrite that cannot do that.
+    """
+    if not isinstance(payload, dict):
+        return ""
+    if payload.get("hook_event_name") != "PostToolUse":
+        return ""
+    if payload.get("tool_name") != TOOL_NAME:
+        return ""
+
+    response = payload.get("tool_response")
+
+    # Shape 1: the Bash tool's record. Copy it and replace only the two streams:
+    # every other field (interrupted, returnCodeInterpretation, ...) came from
+    # the host and is what makes the copy satisfy the host's own output schema.
+    if isinstance(response, dict):
+        stdout, out_changed = _compress_stream(response.get("stdout"), limit)
+        stderr, err_changed = _compress_stream(response.get("stderr"), limit)
+        if not (out_changed or err_changed):
+            return ""
+        updated = dict(response)
+        updated["stdout"] = stdout
+        updated["stderr"] = stderr
+        return _emit(updated)
+
+    # Shape 2: a plain string. Older builds and some hosts hand a tool result
+    # back as text; compressing it is the same operation, and the host maps a
+    # string result back out without a schema to satisfy.
+    if isinstance(response, str):
+        out = truncate(response, limit)
+        if out == response:
+            return ""
+        return _emit(out)
+
+    return ""
+
+
+def _emit(tool_output) -> str:
+    """Serialise one rewrite. Kept separate so the shape lives in one place."""
+    return json.dumps(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "updatedToolOutput": tool_output,
+            }
+        },
+        ensure_ascii=False,
+    )
+
+
+def main(argv) -> int:
+    if "--self-test" in argv:
+        return _self_test()
+
+    try:
+        raw = sys.stdin.buffer.read()
+        payload = json.loads(raw.decode("utf-8", "replace") or "null")
+        out = compress_payload(payload)
+        if out:
+            sys.stdout.write(out + "\n")
+            sys.stdout.flush()
+    except BaseException:
+        # Every path ends here on purpose. A malformed payload, a broken pipe, a
+        # host that closed the pipe early: none of it may surface as a hook
+        # error, and none of it may change the exit status.
+        return 0
+    return 0
+
+
+# --- self-test ---------------------------------------------------------------
+#
+# The point of this mode is that the rule can be checked on a machine with no
+# Claude Code, no wrapper, and no session: the assertions below encode what the
+# hook owes the model, not what the implementation happens to do today.
+
+def _self_test() -> int:
+    passed = 0
+    failed = 0
+
+    def check(label: str, ok: bool, detail: str = "") -> None:
+        nonlocal passed, failed
+        if ok:
+            passed += 1
+            print(f"ok   {label}")
+        else:
+            failed += 1
+            print(f"FAIL {label}{('  -- ' + detail) if detail else ''}")
+
+    def bash(stdout: str = "", stderr: str = "", **extra) -> dict:
+        response = {"stdout": stdout, "stderr": stderr, "interrupted": False}
+        response.update(extra)
+        return {
+            "hook_event_name": "PostToolUse",
+            "session_id": "self-test",
+            "tool_name": TOOL_NAME,
+            "tool_input": {"command": "true"},
+            "tool_response": response,
+            "tool_use_id": "toolu_self_test",
+        }
+
+    limit = MAX_OUTPUT_CHARS
+
+    # 1. Short output is not touched at all.
+    check("short output prints nothing", compress_payload(bash("hello")) == "")
+
+    # 2. Exactly at the ceiling: the rule is "<= limit passes through", so no
+    #    rewrite. Off-by-one here would add a 40-character marker to every
+    #    command that happens to land on the boundary.
+    exact = "x" * limit
+    check("output at the ceiling prints nothing", compress_payload(bash(exact)) == "")
+
+    # 3. A long stdout is elided in the middle, by the published arithmetic.
+    body = "".join(f"{i:05d}\n" for i in range(20_000))  # ~120k chars
+    out = compress_payload(bash(body))
+    ok = bool(out)
+    if ok:
+        rewrite = json.loads(out)["hookSpecificOutput"]["updatedToolOutput"]
+        got = rewrite["stdout"]
+        expected = (
+            body[: limit // 2]
+            + f"\n\n... [truncated {len(body) - limit} chars] ...\n\n"
+            + body[-limit // 2 :]
+        )
+        ok = (
+            got == expected
+            and rewrite["interrupted"] is False
+            and len(got) < len(body)
+        )
+    check(f"long stdout is elided ({len(body)} -> "
+          f"{len(json.loads(out)['hookSpecificOutput']['updatedToolOutput']['stdout']) if out else '?'} chars)",
+          ok)
+
+    # 4. The tail survives verbatim: the last error line is the reason the model
+    #    needs the output at all.
+    if out:
+        got = json.loads(out)["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+        check("the tail of the output survives verbatim",
+              got.endswith(body[-1000:]))
+
+    # 5. stderr is compressed on its own, and stdout is left alone when it fits.
+    noise = "w" * (limit * 2)
+    out = compress_payload(bash("fits", noise))
+    ok = bool(out)
+    if ok:
+        rewrite = json.loads(out)["hookSpecificOutput"]["updatedToolOutput"]
+        ok = (
+            rewrite["stdout"] == "fits"
+            and rewrite["stderr"] != noise
+            and "[truncated" in rewrite["stderr"]
+        )
+    check("a long stderr is elided and a short stdout is kept", ok)
+
+    # 6. Other stream fields the host sent are preserved, because the host
+    #    re-validates the rewrite against the Bash output shape.
+    out = compress_payload(bash(body, extra_field="kept"))
+    ok = bool(out) and json.loads(out)["hookSpecificOutput"][
+        "updatedToolOutput"].get("extra_field") == "kept"
+    check("fields the host sent are preserved in the rewrite", ok)
+
+    # 7. A tool this hook is not registered for is never rewritten, even if its
+    #    output is enormous.
+    other = bash(body)
+    other["tool_name"] = "Read"
+    check("a non-Bash tool prints nothing", compress_payload(other) == "")
+
+    # 8. A different event on the same shape prints nothing.
+    wrong_event = bash(body)
+    wrong_event["hook_event_name"] = "PreToolUse"
+    check("a non-PostToolUse event prints nothing", compress_payload(wrong_event) == "")
+
+    # 9. A plain-string tool_response still compresses to a plain string.
+    from_string = {
+        "hook_event_name": "PostToolUse",
+        "tool_name": TOOL_NAME,
+        "tool_response": body,
+    }
+    rewrite = compress_payload(from_string)
+    ok = bool(rewrite) and isinstance(
+        json.loads(rewrite)["hookSpecificOutput"]["updatedToolOutput"], str)
+    check("a string tool_response stays a string", ok)
+
+    # 10. Everything else is silence, never an exception.
+    for label, payload in (
+        ("null payload", None),
+        ("a list payload", [1, 2, 3]),
+        ("a payload with no tool_response", {"hook_event_name": "PostToolUse",
+                                             "tool_name": TOOL_NAME}),
+        ("a numeric tool_response", {"hook_event_name": "PostToolUse",
+                                     "tool_name": TOOL_NAME,
+                                     "tool_response": 7}),
+    ):
+        try:
+            check(f"{label} prints nothing", compress_payload(payload) == "")
+        except Exception as exc:  # noqa: BLE001 - the hook must never raise
+            check(f"{label} prints nothing", False, repr(exc))
+
+    print(f"self-test: {passed} passed, {failed} failed")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

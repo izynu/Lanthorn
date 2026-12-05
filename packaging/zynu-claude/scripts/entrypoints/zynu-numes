@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# zynu-numes - run zynu-claude against Numes, skipping the provider menu.
+#
+# This is the same program as zynu-claude with the provider pinned. Every
+# argument is forwarded verbatim, so `zynu-numes -p "..."`, `zynu-numes mcp
+# list` and every other Claude Code flag behave exactly as they do through
+# zynu-claude. Configure the key with NUMES_API_KEY or ZYNU_CLAUDE_API_KEY.
+#
+# Switch to NVIDIA with `zynu-nvidia`, or override per run with
+# ZYNU_CLAUDE_PROVIDER=nvidia zynu-numes.
+
+_zc_src="${BASH_SOURCE[0]}"
+while [[ -L "$_zc_src" ]]; do
+  _zc_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
+  _zc_src="$(readlink -- "$_zc_src")"
+  [[ "$_zc_src" != /* ]] && _zc_src="$_zc_dir/$_zc_src"
+done
+_self_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
+
+ZYNU_CLAUDE_PROVIDER=numes
+export ZYNU_CLAUDE_PROVIDER
+
+exec "$_self_dir/zynu-claude" "$@"

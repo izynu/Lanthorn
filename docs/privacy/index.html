@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy · Lanthorn</title>
+<meta name="description" content="What Lanthorn stores, what it sends, and what it never does.">
+<link rel="canonical" href="https://izynu.github.io/Lanthorn/privacy/">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<meta name="theme-color" content="#241b2f">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M9.5 9.5h13L9.5 22.5h13" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24.5" cy="8" r="2.1" fill="#a2e8c8"/></svg>
+      Lanthorn
+    </a>
+    <nav class="site" aria-label="Main">
+      <a href="../">Overview</a>
+      <a href="../install/">Install</a>
+      <a href="../usage/">Usage</a>
+      <a href="https://github.com/izynu/Lanthorn">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <div class="wrap prose">
+
+    <h1>Privacy Policy</h1>
+    <p class="small muted">Last updated 28 November 2026.</p>
+
+    <p class="lede">Lanthorn runs on your machine. This page states what it stores, what it sends, and what it never does. It is written from the source rather than from a template.</p>
+
+    <h2>What we collect</h2>
+    <p>Nothing. There is no analytics, no telemetry, no crash reporting, no account and no server belonging to this project. This site is static files served by GitHub Pages; see GitHub's own privacy statement for what that host records.</p>
+
+    <h2>What is stored on your machine</h2>
+    <p>Everything lives under <code>~/.lanthorn/</code>:</p>
+    <table>
+      <thead><tr><th>Path</th><th>Contents</th><th>Mode</th></tr></thead>
+      <tbody>
+        <tr><td><code>~/.lanthorn/</code></td><td>One key file per provider</td><td>600</td></tr>
+        <tr><td><code>~/.lanthorn/sessions/</code></td><td>Saved sessions and their transcripts</td><td>700</td></tr>
+        <tr><td><code>~/.local/share/zynu-claude/</code></td><td>The second program's key, update log and install record</td><td>600</td></tr>
+      </tbody>
+    </table>
+    <p>None of this is transmitted anywhere. The update log records the outcome of a git fetch and the exit status of the installer, never a prompt or a reply.</p>
+
+    <h2>What leaves your machine</h2>
+    <p>Two kinds of request, both ones you initiate:</p>
+    <ul>
+      <li><strong>Your prompts and their replies</strong> go to the provider you chose. <code>zynu-claude</code> sends them through a translation proxy that runs on your own machine; it does not forward to any server operated by this project.</li>
+      <li><strong>Update checks</strong> run <code>git fetch</code> against <code>github.com/izynu/Lanthorn</code>, which reveals your IP address to GitHub in the same way visiting the repository in a browser does.</li>
+    </ul>
+
+    <h2>What this project never does</h2>
+    <ul>
+      <li>It does not read a key from anywhere except your <code>~/.lanthorn/</code> profile or an environment variable you set.</li>
+      <li>It does not print a key or write one into your shell history.</li>
+      <li>It does not listen on any interface other than loopback.</li>
+      <li>It does not modify your shell profile beyond a PATH line, and it saves a backup before doing that.</li>
+      <li>It does not upload your code, your files or your conversation to any service operated by this project, because none exists.</li>
+    </ul>
+
+    <h2>Your provider's policy applies</h2>
+    <p>Prompts you send are handled under the terms of whichever provider you selected. This project has no visibility into that and cannot answer questions about what they retain.</p>
+
+    <h2>Deleting your data</h2>
+    <p>Run <code>./uninstall.sh</code> to remove the installed files, then delete <code>~/.lanthorn</code> and <code>~/.local/share/zynu-claude</code> to remove keys, sessions and logs.</p>
+
+    <h2>Changes</h2>
+    <p>Material changes to this policy are committed to the repository, so the history of every change is public.</p>
+
+    <h2>Contact</h2>
+    <p>Open an issue at <a href="https://github.com/izynu/Lanthorn/issues">github.com/izynu/Lanthorn/issues</a>.</p>
+
+  </div>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <span>Lanthorn · GPL-3.0</span>
+    <span class="muted">Not affiliated with Anthropic.</span>
+    <nav aria-label="Footer">
+      <a href="../install/">Install</a>
+      <a href="../usage/">Usage</a>
+      <a href="../privacy/">Privacy</a>
+      <a href="../terms/">Terms</a>
+      <a href="https://github.com/izynu/Lanthorn">GitHub</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

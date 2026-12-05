@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lanthorn: a terminal coding agent, and Claude Code on Numes</title>
+<meta name="description" content="Lanthorn is an autonomous coding agent for the terminal. The same installer also gives you zynu-claude, which runs Claude Code against Numes. Linux and macOS.">
+<link rel="canonical" href="https://izynu.github.io/Lanthorn/">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<meta property="og:title" content="Lanthorn">
+<meta property="og:description" content="An autonomous coding agent for the terminal, plus Claude Code pointed at Numes.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#241b2f">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="./">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M9.5 9.5h13L9.5 22.5h13" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24.5" cy="8" r="2.1" fill="#a2e8c8"/></svg>
+      Lanthorn
+    </a>
+    <nav class="site" aria-label="Main">
+      <a href="./" aria-current="page">Overview</a>
+      <a href="install/">Install</a>
+      <a href="usage/">Usage</a>
+      <a href="https://github.com/izynu/Lanthorn">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <div class="wrap">
+
+    <section class="hero">
+      <div class="glass">
+        <div class="hero-grid">
+          <div>
+            <h1>An agent that works in your terminal</h1>
+            <p class="lede">Lanthorn reads your repository, runs commands, writes files and keeps going until the job is done. It has its own agent loop, its own transcript and its own scope guard.</p>
+            <div class="btn-row">
+              <a class="btn btn-primary" href="https://github.com/izynu/Lanthorn/releases/latest">Download</a>
+              <a class="btn" href="install/">Install instructions</a>
+            </div>
+            <p class="small muted" style="margin-top:1.1rem">GPL-3.0. Linux and macOS. Python 3.11 or later.</p>
+          </div>
+          <div class="term" aria-label="Terminal example">
+            <div class="term-bar" aria-hidden="true"><i></i><i></i><i></i><span>zsh</span></div>
+            <pre><code><span class="ps1">$</span> <span class="cmd">lanthorn</span>
+<span class="cmt"># checks the system, then opens the shell</span>
+
+<span class="ps1">❯</span> find the failing test and fix it
+
+<span class="cmt">  ran pytest</span>            <span class="cmd">1 failed</span>
+<span class="cmt">  read  tests/test_pay.py</span>
+<span class="cmt">  edited lanthorn/pay.py</span>  <span class="cmd">+4 -1</span>
+<span class="cmt">  ran pytest</span>            <span class="cmd">passed</span></code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="prose" style="margin-top:3rem">
+      <h2>Two programs from one installer</h2>
+      <p>They are different tools rather than two skins on one, and you choose at launch. Both are installed; neither runs unless you run it.</p>
+    </div>
+
+    <div class="programs">
+      <div class="glass program">
+        <h3>lanthorn</h3>
+        <span class="kicker">the agent in this repository</span>
+        <p>Its own agent loop, transcript, slash commands and scope guard. It talks to whichever upstream you point it at.</p>
+        <ul>
+          <li>Streams its work as it happens</li>
+          <li>Gated tools: file edits and shell commands ask before they run</li>
+          <li>Scope files that arm a session or hard-block hosts</li>
+          <li>Long security jobs as slash commands</li>
+        </ul>
+      </div>
+      <div class="glass program">
+        <h3>zynu-claude</h3>
+        <span class="kicker">Claude Code, pointed at Numes</span>
+        <p>Claude Code with every flag and subcommand passing through untouched. A per-session translation proxy is started and torn down for you.</p>
+        <ul>
+          <li>Same flags, same subcommands, same interface as <code>claude</code></li>
+          <li>Per-session proxy on loopback only, killed on exit</li>
+          <li>Native Anthropic providers skip the proxy entirely</li>
+          <li>Lives in <code>packaging/zynu-claude/</code> with its own test suite</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="glass" style="padding:1.15rem 1.3rem;margin-top:1.4rem">
+      <pre data-shell="zsh"><code><span class="ps1">$</span> lanthorn                            <span class="cmt"># the agent</span>
+<span class="ps1">$</span> zynu-claude                         <span class="cmt"># Claude Code, on Numes</span>
+<span class="ps1">$</span> ZYNU_CLAUDE_THEME=dark zynu-claude  <span class="cmt"># neutral theme</span></code></pre>
+    </div>
+
+    <figure class="glass diagram" aria-labelledby="diagram-caption">
+      <img src="assets/flow.svg"
+           alt="A turn: you send a prompt, lanthorn calls the upstream, the upstream returns a tool call, lanthorn runs it and feeds the result back until the turn ends. The same installer also provides zynu-claude."
+           width="900" height="300" loading="lazy">
+      <figcaption id="diagram-caption" class="small muted">
+        The loop runs until the model stops asking for tools. zynu-claude, in the dashed lane, is a separate program that the same installer puts on your PATH.
+      </figcaption>
+    </figure>
+
+    <hr class="rule">
+
+    <div class="prose">
+      <h2>How a turn works</h2>
+      <p>The agent plans, calls a tool, reads the result and decides what to do next. Everything it does is a row in the transcript, so a session is a record you can read back rather than a terminal that scrolled away.</p>
+      <p>A turn ends with its own timing and token spend, so a slow session has a visible reason.</p>
+    </div>
+
+    <div class="prose">
+      <h2>What it installs</h2>
+      <table>
+        <thead><tr><th>Path</th><th>What it is</th></tr></thead>
+        <tbody>
+          <tr><td><code>~/.local/bin/lanthorn</code></td><td>Launcher for the agent</td></tr>
+          <tr><td><code>~/.local/bin/zynu-claude</code></td><td>Claude Code, pointed at Numes</td></tr>
+          <tr><td><code>~/.local/bin/zynu-claude-update.sh</code></td><td>The background updater</td></tr>
+          <tr><td><code>~/.lanthorn/</code></td><td>Keys with mode 600, sessions, scope files</td></tr>
+        </tbody>
+      </table>
+      <p class="small muted" style="margin-top:1rem">Your key file and your sessions are never touched by an install or an update.</p>
+    </div>
+
+    <div class="prose">
+      <h2>Requirements</h2>
+      <dl class="spec">
+        <dt>Operating system</dt><dd>Linux or macOS</dd>
+        <dt>Python</dt><dd>3.11 or later</dd>
+        <dt>Claude Code</dt><dd>Optional. Only <code>zynu-claude</code> needs it</dd>
+        <dt>Network</dt><dd>Outbound HTTPS to your chosen upstream</dd>
+      </dl>
+    </div>
+
+    <div class="btn-row" style="margin-top:2.4rem">
+      <a class="btn btn-primary" href="install/">Install Lanthorn</a>
+      <a class="btn" href="usage/">Read the usage guide</a>
+    </div>
+
+  </div>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <span>Lanthorn · GPL-3.0</span>
+    <span class="muted">Not affiliated with Anthropic.</span>
+    <nav aria-label="Footer">
+      <a href="install/">Install</a>
+      <a href="usage/">Usage</a>
+      <a href="privacy/">Privacy</a>
+      <a href="terms/">Terms</a>
+      <a href="https://github.com/izynu/Lanthorn">GitHub</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

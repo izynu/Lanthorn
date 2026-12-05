@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docs · Zynu-Claude</title>
+<meta name="description" content="Configuration, providers and troubleshooting for Zynu-Claude.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap nav">
+  <a class="brand" href="index.html"><img src="assets/mark.svg" alt="" width="26" height="26"><span>Zynu-Claude</span></a>
+  <nav aria-label="Primary">
+    <a href="index.html">Home</a><a href="features.html">Features</a><a href="skills.html">Skills</a>
+    <a href="guide.html" aria-current="page">Docs</a><a href="commands.html">Commands</a>
+    <a href="install.html">Install</a><a href="contact.html">Contact</a>
+  </nav>
+</div></header>
+
+<main id="main" class="wide">
+  <h1>Docs</h1>
+  <p class="intro">The full reference lives in the repository's README. This page covers what you reach for most: the provider table, the configuration variables, and the fixes for the common failures.</p>
+
+  <section class="section">
+    <h2>Providers</h2>
+    <p class="lead">One shim per provider skips the menu. A key goes in the provider's own variable, or in the shared key file.</p>
+    <table class="table-full">
+      <thead><tr><th>Provider</th><th>Key variable</th><th>Shim</th><th>Kind</th></tr></thead>
+      <tbody>
+        <tr><td>Numes</td><td><code>NUMES_API_KEY</code></td><td><code>zynu-numes</code></td><td>OpenAI</td></tr>
+        <tr><td>NVIDIA</td><td><code>NVIDIA_API_KEY</code></td><td><code>zynu-nvidia</code></td><td>OpenAI</td></tr>
+        <tr><td>Groq</td><td><code>GROQ_API_KEY</code></td><td><code>zynu-groq</code></td><td>OpenAI</td></tr>
+        <tr><td>Coarena</td><td><code>COARENA_API_KEY</code></td><td><code>zynu-coarena</code></td><td>Native</td></tr>
+        <tr><td>TokenHarbor</td><td><code>TOKENHARBOR_API_KEY</code></td><td><code>zynu-tokenharbor</code></td><td>Native</td></tr>
+        <tr><td>OpenRouter</td><td><code>OPENROUTER_API_KEY</code></td><td><code>zynu-openrouter</code></td><td>Native</td></tr>
+        <tr><td>Kenari</td><td><code>KENARI_API_KEY</code></td><td><code>zynu-kenari</code></td><td>Native</td></tr>
+        <tr><td>Crowllm</td><td><code>CROWLLM_API_KEY</code></td><td><code>zynu-crowllm</code></td><td>Native</td></tr>
+        <tr><td>Logfare</td><td><code>LOGFARE_API_KEY</code></td><td><code>zynu-logfare</code></td><td>Native</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section">
+    <h2>Configuration</h2>
+    <p class="lead">Zynu-Claude takes no flags of its own. Configure it through environment variables.</p>
+    <table class="table-full">
+      <thead><tr><th>Variable</th><th>Default</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>ZYNU_CLAUDE_API_KEY</code></td><td>unset</td><td>Key to use; skips the prompt, never cached</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_MODEL</code></td><td>provider default</td><td>Pin a model id; skips the picker</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_BASE_URL</code></td><td>provider root</td><td>Override the API root</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_NO_PICKER</code></td><td><code>0</code></td><td>Set to <code>1</code> to leave <code>/model</code> alone</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_NO_UPDATE</code></td><td><code>0</code></td><td>Set to <code>1</code> to never auto-update</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_FREE_ONLY</code></td><td><code>0</code></td><td>Set to <code>1</code> to offer only free models</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_PROXY_BIN</code></td><td>beside the wrapper</td><td>Path to the proxy program</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_PYTHON</code></td><td><code>python3</code></td><td>Interpreter for the proxy</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="section">
+    <h2>Troubleshooting</h2>
+    <div class="two">
+      <div class="panel">
+        <h3>It asks for a key</h3>
+        <p>That is the first-run prompt. Paste a key from the provider's dashboard and it is cached. You are not asked again.</p>
+      </div>
+      <div class="panel">
+        <h3>The proxy did not start</h3>
+        <p>The wrapper prints the tail of <code>~/.local/share/zynu-claude/&lt;provider&gt;-proxy.log</code>. Usual causes: missing Python, a proxy file lost after an upgrade, or a busy port.</p>
+      </div>
+      <div class="panel">
+        <h3><code>/model</code> lists nothing</h3>
+        <p>Either you passed your own <code>--settings</code>, or <code>ZYNU_CLAUDE_NO_PICKER=1</code> is set.</p>
+      </div>
+      <div class="panel">
+        <h3>A long session dies on length</h3>
+        <p>Claude Code planned against a window that was too large. Drop your own <code>--settings</code> so the wrapper's <code>behavesAs</code> rows apply.</p>
+      </div>
+      <div class="panel">
+        <h3>A key is refused</h3>
+        <p>The key is the wrong shape for that route. The message names the provider it belongs to; use that provider's shim.</p>
+      </div>
+      <div class="panel">
+        <h3>Windows: script not signed</h3>
+        <p>Run the <code>.cmd</code> shim beside the <code>.ps1</code>. It passes the execution policy for that one invocation only.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot"><div class="wrap">
+  <p>Zynu-Claude. Source at <a href="https://github.com/izynu/Zynu-Claude">github.com/izynu/Zynu-Claude</a>.</p>
+  <p class="small"><a href="privacy.html">Privacy</a> · <a href="terms.html">Terms</a> · <a href="contact.html">Contact</a></p>
+</div></footer>
+</body>
+</html>

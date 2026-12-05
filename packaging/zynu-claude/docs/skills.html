@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skills · Zynu-Claude</title>
+<meta name="description" content="Ten Claude Code skills that ship with Zynu-Claude and work together, plus the two browser engines behind web-browsing.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap nav">
+  <a class="brand" href="index.html"><img src="assets/mark.svg" alt="" width="26" height="26"><span>Zynu-Claude</span></a>
+  <nav aria-label="Primary">
+    <a href="index.html">Home</a><a href="features.html">Features</a><a href="skills.html" aria-current="page">Skills</a>
+    <a href="guide.html">Docs</a><a href="commands.html">Commands</a>
+    <a href="install.html">Install</a><a href="contact.html">Contact</a>
+  </nav>
+</div></header>
+
+<main id="main" class="wide">
+  <h1>Skills</h1>
+  <p class="intro">Ten skills ship with Zynu-Claude and install into Claude Code's skills directory. Every entry in the source catalogue was read and scored, and the best per category are kept. They are written as one set: each names the others, so a task that spans phases uses the whole set rather than one skill alone.</p>
+
+  <section class="section">
+    <h2>How they work together</h2>
+    <p class="lead">A full engagement runs in phases. The audit workflow coordinates them and writes the report; the rest do the work in each phase.</p>
+    <div class="panel">
+      <pre><code>security-recon  ->  web-security-testing or network-security
+                ->  host-hardening
+                ->  binary-analysis
+                ->  security-audit   (coordinates, validates, reports)</code></pre>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>The set</h2>
+    <div class="three" style="margin-top:16px">
+
+      <article class="panel">
+        <h3>security-recon</h3>
+        <p>Subdomain enumeration, DNS, live hosts and HTTP fingerprinting. Maps the surface before anything is tested.</p>
+      </article>
+      <article class="panel">
+        <h3>web-security-testing</h3>
+        <p>Injection, XSS, access control, CORS and authentication in web apps and APIs.</p>
+      </article>
+      <article class="panel">
+        <h3>network-security</h3>
+        <p>Ports, services, packet capture and TLS posture on authorized hosts.</p>
+      </article>
+      <article class="panel">
+        <h3>host-hardening</h3>
+        <p>Sudo, permissions, rootkits, packages and audit logging on a Linux host.</p>
+      </article>
+      <article class="panel">
+        <h3>binary-analysis</h3>
+        <p>Disassembly, debugging, fuzzing and crash triage for native code.</p>
+      </article>
+      <article class="panel">
+        <h3>payloads-wordlists</h3>
+        <p>Payload lists, wordlists and exploit references for the other skills.</p>
+      </article>
+      <article class="panel">
+        <h3>containers-cloud</h3>
+        <p>Container, orchestration and cloud security.</p>
+      </article>
+      <article class="panel">
+        <h3>practice-labs</h3>
+        <p>Deliberately vulnerable apps and CTFs to train on before a live target.</p>
+      </article>
+      <article class="panel">
+        <h3>web-browsing</h3>
+        <p>Live pages: reads at scale with Obscura, or drives a real browser with Bladebro.</p>
+      </article>
+      <article class="panel">
+        <h3>security-audit</h3>
+        <p>A full six-phase audit, from reconnaissance to a validated report.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>The two browser engines</h2>
+    <p class="lead">The <code>web-browsing</code> skill chooses between two engines, so a task picks the cheaper one that still works.</p>
+    <div class="two">
+      <div class="panel">
+        <h3>Obscura</h3>
+        <p>A Rust engine that runs JavaScript in V8 with no Chromium process.</p>
+        <p><b>Reach for it when</b> reading many pages, static extraction, or anything where speed and cost matter.</p>
+      </div>
+      <div class="panel">
+        <h3>Bladebro</h3>
+        <p>Drives a real Chromium through the DevTools protocol.</p>
+        <p><b>Reach for it when</b> the task needs clicks, forms, a signed-in session, or JavaScript only a full browser runs.</p>
+      </div>
+    </div>
+    <p class="lead" style="margin-top:16px">One command fronts both. If a read comes back empty because the page needs interaction, the skill switches to Bladebro for that page. If an interactive flow is slow and you only needed text, it switches back.</p>
+  </section>
+
+  <section class="section">
+    <h2>Where they install</h2>
+    <div class="panel">
+      <dl class="kv">
+        <dt>In the package</dt><dd><code>skills/&lt;category&gt;/&lt;skill&gt;/SKILL.md</code></dd>
+        <dt>Installed to</dt><dd><code>~/.claude/skills/&lt;skill&gt;/</code>, the layout Claude Code reads</dd>
+        <dt>Skip them</dt><dd><code>./install.sh --no-skills</code></dd>
+        <dt>Remove them</dt><dd><code>./uninstall.sh</code> removes them by name</dd>
+      </dl>
+    </div>
+  </section>
+</main>
+
+<footer class="foot"><div class="wrap">
+  <p>Zynu-Claude. Source at <a href="https://github.com/izynu/Zynu-Claude">github.com/izynu/Zynu-Claude</a>.</p>
+  <p class="small"><a href="privacy.html">Privacy</a> · <a href="terms.html">Terms</a> · <a href="contact.html">Contact</a></p>
+</div></footer>
+</body>
+</html>

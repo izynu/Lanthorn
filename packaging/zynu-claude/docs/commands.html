@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Commands · Zynu-Claude</title>
+<meta name="description" content="Every Zynu-Claude command: the wrapper, the per-provider shims, the browser, update and uninstall.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap nav">
+  <a class="brand" href="index.html"><img src="assets/mark.svg" alt="" width="26" height="26"><span>Zynu-Claude</span></a>
+  <nav aria-label="Primary">
+    <a href="index.html">Home</a><a href="features.html">Features</a><a href="skills.html">Skills</a>
+    <a href="guide.html">Docs</a><a href="commands.html" aria-current="page">Commands</a>
+    <a href="install.html">Install</a><a href="contact.html">Contact</a>
+  </nav>
+</div></header>
+
+<main id="main" class="wide">
+  <h1>Commands</h1>
+  <p class="intro">Every command the package installs, what it does, and when to reach for it. Commands live in <code>~/.local/bin</code>, which a new terminal puts on <code>PATH</code>.</p>
+
+  <section class="section">
+    <h2 id="wrapper">The wrapper</h2>
+    <p class="lead">One program, one provider at a time. The per-provider shims are the same program with the provider pinned.</p>
+    <div class="two">
+      <div class="panel">
+        <h3><code>zynu-claude</code></h3>
+        <p>Runs Claude Code against a provider you pick. Every argument passes to <code>claude</code> untouched.</p>
+        <pre><code>zynu-claude
+zynu-claude -p "explain this function"
+zynu-claude --dangerously-skip-permissions
+zynu-claude mcp add demo -- npx -y some-mcp</code></pre>
+      </div>
+      <div class="panel">
+        <h3><code>zynu-&lt;provider&gt;</code></h3>
+        <p>The same program, provider pinned, menu skipped.</p>
+        <pre><code>zynu-numes   zynu-nvidia   zynu-groq
+zynu-coarena zynu-tokenharbor zynu-openrouter
+zynu-kenari  zynu-crowllm  zynu-logfare</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="browse">
+    <h2>The browser</h2>
+    <p class="lead"><code>zynu-browse</code> puts two engines behind one command. Obscura reads fast with no Chromium process; Bladebro drives a real Chromium for interaction.</p>
+    <div class="three">
+      <div class="panel">
+        <h3>Read</h3>
+        <p>One page as HTML or text with Obscura. <code>--eval</code> runs JavaScript and returns the result.</p>
+        <pre><code>zynu-browse read &lt;url&gt;
+zynu-browse read &lt;url&gt; --eval 'document.title'</code></pre>
+      </div>
+      <div class="panel">
+        <h3>Scrape</h3>
+        <p>Many URLs at once. JSON out; <code>--concurrency</code> sets parallelism.</p>
+        <pre><code>zynu-browse scrape &lt;url&gt;... \
+  --concurrency 10</code></pre>
+      </div>
+      <div class="panel">
+        <h3>Interact</h3>
+        <p>Open a real Chromium and read it. Elements come back as references like <code>e1</code>.</p>
+        <pre><code>zynu-browse interact &lt;url&gt;
+zynu-browse see content
+zynu-browse act e5 click
+zynu-browse shot --marks
+zynu-browse stop</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>Install, update, remove</h2>
+    <div class="three">
+      <div class="panel">
+        <h3><code>./install.sh</code></h3>
+        <p>Installs the command, proxy, shims, skills and browser engines.</p>
+        <dl class="kv">
+          <dt>--dry-run</dt><dd>change nothing</dd>
+          <dt>--uninstall</dt><dd>remove what it placed</dd>
+          <dt>--force</dt><dd>overwrite edits, back up first</dd>
+          <dt>--no-rc</dt><dd>leave your shell alone</dd>
+          <dt>--no-skills</dt><dd>skip the skills</dd>
+          <dt>--theme</dt><dd>install the Zynu palette</dd>
+        </dl>
+      </div>
+      <div class="panel">
+        <h3><code>./update.sh</code></h3>
+        <p>Fetch, fast-forward, reinstall now. Only ever fast-forwards; a dirty or diverged checkout is left alone.</p>
+        <pre><code>./update.sh --check
+./update.sh</code></pre>
+      </div>
+      <div class="panel">
+        <h3><code>./uninstall.sh</code></h3>
+        <p>Remove every file it placed, the skills by name, the state directory and the shell block. Edits are kept unless <code>--force</code>.</p>
+        <pre><code>./uninstall.sh
+./uninstall.sh --keep-keys
+./uninstall.sh --dry-run</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>Environment variables</h2>
+    <table class="table-full">
+      <thead><tr><th>Variable</th><th>Effect</th></tr></thead>
+      <tbody>
+        <tr><td><code>ZYNU_CLAUDE_PROVIDER</code></td><td>Pin a provider; skips the menu</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_API_KEY</code></td><td>Key to use; skips the prompt, never cached</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_MODEL</code></td><td>Pin a model id; skips the picker</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_BASE_URL</code></td><td>Override the API root</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_NO_PICKER=1</code></td><td>Leave <code>/model</code> alone</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_NO_UPDATE=1</code></td><td>Never auto-update</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_FREE_ONLY=1</code></td><td>Offer only free models</td></tr>
+        <tr><td><code>ZYNU_OBSCURA_BIN</code></td><td>Path to the Obscura binary</td></tr>
+        <tr><td><code>ZYNU_BLADEBRO_BIN</code></td><td>Path to the Bladebro binary</td></tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+
+<footer class="foot"><div class="wrap">
+  <p>Zynu-Claude. Source at <a href="https://github.com/izynu/Zynu-Claude">github.com/izynu/Zynu-Claude</a>.</p>
+  <p class="small"><a href="privacy.html">Privacy</a> · <a href="terms.html">Terms</a> · <a href="contact.html">Contact</a></p>
+</div></footer>
+</body>
+</html>

@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 300" role="img"
+     aria-label="Lanthorn sends each turn to an upstream model, which returns tool calls; the harness runs them and feeds the results back until the turn ends. The same installer also provides zynu-claude, which runs Claude Code through a per-session proxy.">
+  <defs>
+    <style>
+      .bg       { fill: #0f0b16; }
+      .box      { fill: rgba(58,47,92,0.42); stroke: rgba(201,167,255,0.18); stroke-width: 1.5; }
+      .box-hi   { fill: rgba(201,167,255,0.10); stroke: rgba(201,167,255,0.45); stroke-width: 1.5; }
+      .ghost    { fill: rgba(255,143,216,0.06); stroke: rgba(255,143,216,0.22);
+                  stroke-width: 1.5; stroke-dasharray: 5 4; }
+      .rail     { stroke: rgba(246,230,244,0.18); stroke-width: 2; fill: none; }
+      .loop     { stroke: rgba(201,167,255,0.42); stroke-width: 2; fill: none; }
+      .pkt      { stroke: #c9a7ff; stroke-width: 3; fill: none; stroke-linecap: round;
+                  stroke-dasharray: 12 150; }
+      .pkt-back { stroke: #8fe3b8; stroke-width: 3; fill: none; stroke-linecap: round;
+                  stroke-dasharray: 12 150; }
+      .n   { font: 600 15px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #f6e6f4; }
+      .d   { font: 400 12px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #8d7c93; }
+      .lbl { font: 500 11.5px ui-monospace, SFMono-Regular, Menlo, monospace;
+             fill: #b9a8bd; letter-spacing: 0.3px; }
+      .tag { font: 500 11px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #8fe3b8; }
+      @media (prefers-reduced-motion: reduce) {
+        .pkt, .pkt-back { display: none; }
+      }
+    </style>
+  </defs>
+
+  <rect class="bg" width="900" height="300" rx="12"/>
+
+  <rect class="box-hi" x="24"  y="52" width="180" height="80" rx="10"/>
+  <text class="n" x="44" y="84">you</text>
+  <text class="d" x="44" y="104">type a prompt</text>
+
+  <rect class="box" x="270" y="52" width="200" height="80" rx="10"/>
+  <text class="n" x="290" y="84">lanthorn</text>
+  <text class="d" x="290" y="104">agent loop</text>
+
+  <rect class="box" x="560" y="52" width="220" height="80" rx="10"/>
+  <text class="n" x="580" y="84">upstream</text>
+  <text class="d" x="580" y="104">whichever you chose</text>
+
+  <rect class="box" x="270" y="182" width="200" height="80" rx="10"/>
+  <text class="n" x="290" y="214">tools</text>
+  <text class="d" x="290" y="234">bash, read, edit, web</text>
+
+  <path class="rail" d="M204 92 H270"/>
+  <path class="rail" d="M470 92 H560"/>
+  <path class="rail" d="M370 132 V182"/>
+  <path class="loop" d="M270 222 H150 V132"/>
+
+  <path class="pkt" d="M204 92 H270">
+    <animate attributeName="stroke-dashoffset" from="164" to="0" dur="2.2s" repeatCount="indefinite"/>
+  </path>
+  <path class="pkt" d="M470 92 H560">
+    <animate attributeName="stroke-dashoffset" from="164" to="0" dur="2.2s" begin="0.7s" repeatCount="indefinite"/>
+  </path>
+  <path class="pkt" d="M370 132 V182">
+    <animate attributeName="stroke-dashoffset" from="120" to="0" dur="1.4s" begin="1.4s" repeatCount="indefinite"/>
+  </path>
+  <path class="pkt-back" d="M270 222 H150 V132">
+    <animate attributeName="stroke-dashoffset" from="260" to="0" dur="2.4s" begin="1.9s" repeatCount="indefinite"/>
+  </path>
+
+  <rect x="206" y="66" width="62" height="19" rx="4" fill="#0f0b16"/>
+  <text class="lbl" x="212" y="80">prompt</text>
+  <rect x="474" y="66" width="84" height="19" rx="4" fill="#0f0b16"/>
+  <text class="lbl" x="480" y="80">messages</text>
+  <rect x="376" y="148" width="82" height="19" rx="4" fill="#0f0b16"/>
+  <text class="lbl" x="382" y="162">tool call</text>
+  <rect x="150" y="176" width="86" height="19" rx="4" fill="#0f0b16"/>
+  <text class="lbl" x="156" y="190">result</text>
+
+  <rect class="ghost" x="560" y="182" width="220" height="80" rx="10"/>
+  <text class="n" x="580" y="214">zynu-claude</text>
+  <text class="d" x="580" y="232">claude, local proxy, Numes</text>
+  <text class="tag" x="580" y="252">installed by the same script</text>
+  <path class="rail" d="M470 222 H560" stroke-dasharray="4 4"/>
+
+</svg>

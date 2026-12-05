@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420" role="img" aria-label="LANTHORN">
+  <defs>
+    <clipPath id="frame"><rect x="0" y="0" width="1280" height="420" rx="10"/></clipPath>
+  </defs>
+
+  <style>
+    .gl rect { fill: #d4d4d4; }
+
+    .tag, .meta { paint-order: stroke; stroke: #000000; stroke-width: 5;
+                   stroke-linejoin: round; }
+    .tag { font: 600 15px ui-monospace, Menlo, Consolas, monospace;
+            letter-spacing: 2px; fill: #6b6b6b; }
+    .meta { font: 13px ui-monospace, Menlo, Consolas, monospace;
+             letter-spacing: 1.6px; fill: #6b6b6b; }
+
+  </style>
+
+  <g clip-path="url(#frame)">
+    <rect width="1280" height="420" fill="#000000"/>
+    <g><g class="gl" style="animation-delay:0.00s"><rect x="108" y="126" width="38" height="19"/><rect x="108" y="145" width="38" height="19"/><rect x="108" y="164" width="38" height="19"/><rect x="108" y="183" width="38" height="19"/><rect x="108" y="202" width="38" height="19"/><rect x="108" y="221" width="114" height="19"/></g>
+      <g class="gl" style="animation-delay:0.11s"><rect x="260" y="126" width="76" height="19"/><rect x="241" y="145" width="38" height="19"/><rect x="317" y="145" width="38" height="19"/><rect x="241" y="164" width="114" height="19"/><rect x="241" y="183" width="38" height="19"/><rect x="317" y="183" width="38" height="19"/><rect x="241" y="202" width="38" height="19"/><rect x="317" y="202" width="38" height="19"/><rect x="241" y="221" width="38" height="19"/><rect x="317" y="221" width="38" height="19"/></g>
+      <g class="gl" style="animation-delay:0.22s"><rect x="374" y="126" width="38" height="19"/><rect x="450" y="126" width="38" height="19"/><rect x="374" y="145" width="57" height="19"/><rect x="450" y="145" width="38" height="19"/><rect x="374" y="164" width="114" height="19"/><rect x="374" y="183" width="38" height="19"/><rect x="431" y="183" width="57" height="19"/><rect x="374" y="202" width="38" height="19"/><rect x="450" y="202" width="38" height="19"/><rect x="374" y="221" width="38" height="19"/><rect x="450" y="221" width="38" height="19"/></g>
+      <g class="gl" style="animation-delay:0.33s"><rect x="507" y="126" width="114" height="19"/><rect x="545" y="145" width="38" height="19"/><rect x="545" y="164" width="38" height="19"/><rect x="545" y="183" width="38" height="19"/><rect x="545" y="202" width="38" height="19"/><rect x="545" y="221" width="38" height="19"/></g>
+      <g class="gl" style="animation-delay:0.44s"><rect x="640" y="126" width="38" height="19"/><rect x="716" y="126" width="38" height="19"/><rect x="640" y="145" width="38" height="19"/><rect x="716" y="145" width="38" height="19"/><rect x="640" y="164" width="114" height="19"/><rect x="640" y="183" width="38" height="19"/><rect x="716" y="183" width="38" height="19"/><rect x="640" y="202" width="38" height="19"/><rect x="716" y="202" width="38" height="19"/><rect x="640" y="221" width="38" height="19"/><rect x="716" y="221" width="38" height="19"/></g>
+      <g class="gl" style="animation-delay:0.55s"><rect x="792" y="126" width="76" height="19"/><rect x="773" y="145" width="38" height="19"/><rect x="849" y="145" width="38" height="19"/><rect x="773" y="164" width="38" height="19"/><rect x="849" y="164" width="38" height="19"/><rect x="773" y="183" width="38" height="19"/><rect x="849" y="183" width="38" height="19"/><rect x="773" y="202" width="38" height="19"/><rect x="849" y="202" width="38" height="19"/><rect x="792" y="221" width="76" height="19"/></g>
+      <g class="gl" style="animation-delay:0.66s"><rect x="906" y="126" width="95" height="19"/><rect x="906" y="145" width="38" height="19"/><rect x="982" y="145" width="38" height="19"/><rect x="906" y="164" width="95" height="19"/><rect x="906" y="183" width="38" height="19"/><rect x="963" y="183" width="38" height="19"/><rect x="906" y="202" width="38" height="19"/><rect x="982" y="202" width="38" height="19"/><rect x="906" y="221" width="38" height="19"/><rect x="982" y="221" width="38" height="19"/></g>
+      <g class="gl" style="animation-delay:0.77s"><rect x="1039" y="126" width="38" height="19"/><rect x="1115" y="126" width="38" height="19"/><rect x="1039" y="145" width="57" height="19"/><rect x="1115" y="145" width="38" height="19"/><rect x="1039" y="164" width="114" height="19"/><rect x="1039" y="183" width="38" height="19"/><rect x="1096" y="183" width="57" height="19"/><rect x="1039" y="202" width="38" height="19"/><rect x="1115" y="202" width="38" height="19"/><rect x="1039" y="221" width="38" height="19"/><rect x="1115" y="221" width="38" height="19"/></g></g>
+
+    <text class="tag" x="640" y="288" text-anchor="middle">reads the repo, runs the work</text>
+
+    <text class="meta" x="640" y="360" text-anchor="middle" opacity="0.8">by Mr-Destroyer</text>
+
+    <rect x="0.5" y="0.5" width="1279" height="419" rx="10" fill="none" stroke="#6b6b6b" stroke-opacity="0.55"/>
+  </g>
+</svg>

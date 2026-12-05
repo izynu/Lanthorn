@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Using Lanthorn</title>
+<meta name="description" content="Modes, the scope guard, slash commands, and how zynu-claude behaves alongside Lanthorn.">
+<link rel="canonical" href="https://izynu.github.io/Lanthorn/usage/">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/site.css">
+<meta name="theme-color" content="#241b2f">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path d="M9.5 9.5h13L9.5 22.5h13" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24.5" cy="8" r="2.1" fill="#a2e8c8"/></svg>
+      Lanthorn
+    </a>
+    <nav class="site" aria-label="Main">
+      <a href="../">Overview</a>
+      <a href="../install/">Install</a>
+      <a href="../usage/" aria-current="page">Usage</a>
+      <a href="https://github.com/izynu/Lanthorn">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <div class="wrap prose">
+
+    <h1>Usage</h1>
+    <p class="lede">Lanthorn is a shell you type into. Every turn is written to the transcript as it happens, so you can scroll back through what the agent did and why.</p>
+
+    <h2>Starting a session</h2>
+    <pre data-shell="zsh"><code>lanthorn</code></pre>
+    <p>The launcher first asks which program to open, then which provider to route through. Both answers are remembered, so the next launch is one keypress.</p>
+
+    <h2>Modes</h2>
+    <p>A mode decides what the agent may do without asking. It is shown in the footer and changed with <code>/mode</code>.</p>
+    <table>
+      <thead><tr><th>Mode</th><th>Behaviour</th></tr></thead>
+      <tbody>
+        <tr><td><code>plan</code></td><td>Reads and reasons, changes nothing</td></tr>
+        <tr><td><code>edits</code></td><td>May read and write files; the shell is disabled</td></tr>
+        <tr><td><code>auto</code></td><td>File edits go through; shell commands still ask</td></tr>
+      </tbody>
+    </table>
+
+    <h2>The scope guard</h2>
+    <p>Two files in <code>~/.lanthorn/</code>, both optional and both written by you. They are a safety fact rather than a suggestion, and the footer says which are loaded.</p>
+    <dl class="spec">
+      <dt><code>allow.yaml</code></dt><dd>Declares the targets you are authorised to test. Its presence arms the session, so gated tools run without asking.</dd>
+      <dt><code>out-of-scope.yaml</code></dt><dd>Hosts that must never be touched. A command that reaches one is hard-blocked before it runs, in any mode.</dd>
+    </dl>
+    <div class="callout">
+      <p><strong>The installer seeds neither file.</strong> An empty allow list would arm a session that declares nothing, so the guard is armed only when the file exists and lists something.</p>
+    </div>
+
+    <h2>Slash commands</h2>
+    <p>Type <code>/</code> to see the list, filtered as you type. A few of the common ones:</p>
+    <table>
+      <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code>/help</code></td><td>The full command list</td></tr>
+        <tr><td><code>/model</code></td><td>Which model answers, and how hard it thinks</td></tr>
+        <tr><td><code>/mode</code></td><td>Change what the agent may do without asking</td></tr>
+        <tr><td><code>/theme</code></td><td>Switch the palette</td></tr>
+        <tr><td><code>/skills</code></td><td>Skills available in this session</td></tr>
+        <tr><td><code>/cost</code></td><td>Tokens and spend for the session</td></tr>
+      </tbody>
+    </table>
+
+    <h2>zynu-claude</h2>
+    <p>The second program behaves like the <code>claude</code> command, because that is what it runs. Anything you pass is forwarded without being parsed:</p>
+    <pre data-shell="zsh"><code>zynu-claude --dangerously-skip-permissions
+zynu-claude -p "explain this function"
+zynu-claude mcp list</code></pre>
+    <p>It earns its place when a provider speaks Chat Completions rather than the Anthropic Messages API. A per-session translation proxy is started on loopback, one <code>claude</code> process is pointed at it, and the proxy is stopped when that process exits. A plain <code>claude</code> in another terminal is unaffected.</p>
+    <p>To skip its provider question for one run:</p>
+    <pre data-shell="zsh"><code>ZYNU_CLAUDE_PROVIDER=numes zynu-claude</code></pre>
+
+    <h2>Where your keys live</h2>
+    <p>Under <code>~/.lanthorn/</code>, one file per provider, mode 600. The harness never prints a key and never writes one into your shell history. Your sessions live in the same directory and survive an update.</p>
+
+    <h2>Environment variables</h2>
+    <table>
+      <thead><tr><th>Variable</th><th>Effect</th></tr></thead>
+      <tbody>
+        <tr><td><code>LANTHORN_HOME</code></td><td>Where keys and sessions are stored</td></tr>
+        <tr><td><code>LANTHORN_REPO</code></td><td>The git remote the installer and updater use</td></tr>
+        <tr><td><code>LANTHORN_COMPRESS</code></td><td>Set to <code>0</code> to keep tool output verbatim</td></tr>
+        <tr><td><code>ZYNU_CLAUDE_PROVIDER</code></td><td>Skip the provider question for one run</td></tr>
+        <tr><td><code>NO_COLOR</code></td><td>Plain text output from the installers</td></tr>
+      </tbody>
+    </table>
+
+    <div class="btn-row">
+      <a class="btn" href="../install/">Back to install</a>
+      <a class="btn" href="https://github.com/izynu/Lanthorn">Source on GitHub</a>
+    </div>
+
+  </div>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <span>Lanthorn · GPL-3.0</span>
+    <span class="muted">Not affiliated with Anthropic.</span>
+    <nav aria-label="Footer">
+      <a href="../install/">Install</a>
+      <a href="../usage/">Usage</a>
+      <a href="../privacy/">Privacy</a>
+      <a href="../terms/">Terms</a>
+      <a href="https://github.com/izynu/Lanthorn">GitHub</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

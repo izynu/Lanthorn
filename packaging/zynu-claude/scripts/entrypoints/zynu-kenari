@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# zynu-kenari - run zynu-claude against Kenari, skipping the provider menu.
+#
+# This is the same program as zynu-claude with the provider pinned. Every
+# argument is forwarded verbatim, so `zynu-kenari -p "..."` behaves exactly as
+# zynu-claude does. Configure the key with KENARI_API_KEY (kn-…),
+# or put it in ~/.config/zynu-claude/api-keys.env.
+#
+# Every provider at once is on the menu: run plain `zynu-claude`.
+
+_zc_src="${BASH_SOURCE[0]}"
+while [[ -L "$_zc_src" ]]; do
+  _zc_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
+  _zc_src="$(readlink -- "$_zc_src")"
+  [[ "$_zc_src" != /* ]] && _zc_src="$_zc_dir/$_zc_src"
+done
+_self_dir="$(cd -P -- "$(dirname -- "$_zc_src")" && pwd)"
+
+ZYNU_CLAUDE_PROVIDER=kenari
+export ZYNU_CLAUDE_PROVIDER
+
+exec "$_self_dir/zynu-claude" "$@"
